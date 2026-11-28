@@ -147,6 +147,18 @@ def build_parser(
     )
 
     parser.add_argument(
+        "--test_samples",
+        type=int,
+        default=None,
+        help=(
+            "Image datasets only: score each genome's best weights on this many "
+            "stratified samples of the dataset's official test split (0 for the whole "
+            "split), recorded as test_loss / test_accuracy; selection never uses them. "
+            "Unset for no test set."
+        ),
+    )
+
+    parser.add_argument(
         "--training_samples",
         type=int,
         default=None,

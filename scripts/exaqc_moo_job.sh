@@ -15,8 +15,8 @@
 # (described where they are read below): DEVICE_CARD, NOISE_IDLE,
 # NOISE_CALIBRATION, NOISE_QUBITS, OBJECTIVES, ALGORITHM, MAX_POPULATION_SIZE,
 # NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
-# DECODING, TRAINING_SAMPLES, VALIDATION_SAMPLES, TEST_FRACTION,
-# VALIDATION_FRACTION, DRY_RUN, ARCHIVE_DIR and VENV.
+# DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
+# TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, DRY_RUN, ARCHIVE_DIR and VENV.
 #
 #SBATCH -J exaqc_moo
 #SBATCH -t 1-00:00:00
@@ -28,6 +28,13 @@
 #SBATCH --mem=256GB
 
 set -eu
+
+# The image datasets (mnist, fashion_mnist) take a CNN encoder and image-sized
+# defaults below; the UCI ones keep the 2026 PPSN settings.
+case "${1:-}" in
+    mnist | fashion_mnist) IS_IMAGE=1 ;;
+    *) IS_IMAGE=0 ;;
+esac
 
 #: Where each run's genome archive is written.
 ARCHIVE_DIR=${ARCHIVE_DIR:-${HOME}/genome_archives}
@@ -66,34 +73,58 @@ ALGORITHM=${ALGORITHM:-nsga2}
 #: Genomes the population keeps.
 MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
 
-#: Genomes the run evaluates.
-NUMBER_GENOMES=${NUMBER_GENOMES:-2000}
-
-#: Training epochs per genome, and epochs without an improved validation loss
-#: before a genome's training stops early (0 disables early stopping).
-EPOCHS=${EPOCHS:-30}
+#: Genomes the run evaluates (image datasets: 500).
+#: Training epochs per genome (image datasets: 20), and epochs without an
+#: improved validation loss before a genome's training stops early (0 disables
+#: early stopping).
+#: Training batch size (image datasets: 32).
+#: The classical encoder: linear, or cnn for the image datasets.
+#: Caps on the training and validation sets (unset uses all of them; image
+#: datasets: 5000 and 1000). Noisy simulation is costly, so these are the main
+#: knob for a quicker run.
+#: Adam learning rate (--learning_rate). Image datasets: 0.001, since at the
+#: parser's 0.005 the CNN encoder's tanh output saturates within an epoch and
+#: stops learning; empty keeps the parser default (the UCI default).
+if [ "$IS_IMAGE" = 1 ]; then
+    LEARNING_RATE=${LEARNING_RATE-0.001}
+    NUMBER_GENOMES=${NUMBER_GENOMES:-500}
+    EPOCHS=${EPOCHS:-20}
+    BATCH_SIZE=${BATCH_SIZE:-32}
+    ENCODING=${ENCODING:-cnn}
+    TRAINING_SAMPLES=${TRAINING_SAMPLES-5000}
+    VALIDATION_SAMPLES=${VALIDATION_SAMPLES-1000}
+else
+    LEARNING_RATE=${LEARNING_RATE:-}
+    NUMBER_GENOMES=${NUMBER_GENOMES:-2000}
+    EPOCHS=${EPOCHS:-30}
+    BATCH_SIZE=${BATCH_SIZE:-3}
+    ENCODING=${ENCODING:-linear}
+    TRAINING_SAMPLES=${TRAINING_SAMPLES:-}
+    VALIDATION_SAMPLES=${VALIDATION_SAMPLES:-}
+fi
 IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-3}
 
-#: Training batch size.
-BATCH_SIZE=${BATCH_SIZE:-3}
-
 #: How inputs enter (-qim) and outputs leave (-qom) the circuit, and the
-#: classical encoder and decoder around it.
+#: classical decoder after it.
 QIM=${QIM:-ry}
 QOM=${QOM:-probs}
-ENCODING=${ENCODING:-linear}
 DECODING=${DECODING:-linear}
 
-#: Caps on the training and validation sets (unset uses all of them). Noisy
-#: simulation is costly, so these are the main knob for a quicker run.
-TRAINING_SAMPLES=${TRAINING_SAMPLES:-}
-VALIDATION_SAMPLES=${VALIDATION_SAMPLES:-}
+#: The CNN encoder's layout, passed to --encoder_config when ENCODING is cnn.
+ENCODER_CONFIG=${ENCODER_CONFIG:-configs/mnist_cnn_1.json}
 
-#: Held-out test set (UCI): the fraction of rows set aside before the search
+#: Image datasets: the directory holding them (--data_dir). The job never
+#: downloads (every rank would race to), so fetch the dataset into it first.
+DATA_DIR=${DATA_DIR:-data}
+
+#: Held-out test set. UCI: the fraction of rows set aside before the search
 #: (passed to --test_fraction, with --validation_fraction VALIDATION_FRACTION),
-#: e.g. TEST_FRACTION=0.1 for an 80/10/10 split. Unset, there is no test set.
+#: e.g. TEST_FRACTION=0.1 for an 80/10/10 split; unset, there is no test set.
+#: Images: TEST_SAMPLES stratified samples of the official test split (passed
+#: to --test_samples; 0 for all of it, empty for no test set; default 1000).
 TEST_FRACTION=${TEST_FRACTION:-}
 VALIDATION_FRACTION=${VALIDATION_FRACTION:-0.1}
+TEST_SAMPLES=${TEST_SAMPLES-1000}
 
 if [ $# -ne 4 ]; then
     echo "usage: $0 <dataset> <input_qubits> <output_qubits> <run_name>" >&2
@@ -170,6 +201,41 @@ if [ -n "$TEST_FRACTION" ]; then
     SAMPLE_ARGUMENTS+=(--test_fraction "$TEST_FRACTION" --validation_fraction "$VALIDATION_FRACTION")
 fi
 
+DATA_ARGUMENTS=()
+if [ -n "$LEARNING_RATE" ]; then
+    case "$LEARNING_RATE" in
+        *[!0-9.e-]*)
+            echo "error: LEARNING_RATE must be a number, but found: $LEARNING_RATE" >&2
+            exit 2
+            ;;
+    esac
+    DATA_ARGUMENTS+=(--learning_rate "$LEARNING_RATE")
+fi
+if [ "$IS_IMAGE" = 1 ]; then
+    if [ -n "$TEST_FRACTION" ]; then
+        echo "error: TEST_FRACTION is for the UCI datasets; image datasets use TEST_SAMPLES (their official test split)" >&2
+        exit 2
+    fi
+    for setting in TRAINING_SAMPLES VALIDATION_SAMPLES TEST_SAMPLES; do
+        value=$(eval "printf '%s' \"\$$setting\"")
+        case "$value" in
+            *[!0-9]*)
+                echo "error: $setting must be a non-negative integer or empty, but found: $value" >&2
+                exit 2
+                ;;
+        esac
+    done
+    DATA_ARGUMENTS+=(--data_dir "$DATA_DIR" --no-download_dataset)
+    [ -z "$TEST_SAMPLES" ] || DATA_ARGUMENTS+=(--test_samples "$TEST_SAMPLES")
+fi
+if [ "$ENCODING" = cnn ]; then
+    [ -f "$ENCODER_CONFIG" ] || {
+        echo "error: ENCODER_CONFIG is not a file: $ENCODER_CONFIG" >&2
+        exit 2
+    }
+    DATA_ARGUMENTS+=(--encoder_config "$ENCODER_CONFIG")
+fi
+
 # --objectives, -ms and -ps take any number of values, so another flag always
 # follows each of them, and the population sub-command comes last.
 #
@@ -196,6 +262,7 @@ COMMAND=(
     # rejects a bare empty-array expansion on bash older than 4.4
     ${NOISE_ARGUMENTS[@]+"${NOISE_ARGUMENTS[@]}"}
     ${SAMPLE_ARGUMENTS[@]+"${SAMPLE_ARGUMENTS[@]}"}
+    ${DATA_ARGUMENTS[@]+"${DATA_ARGUMENTS[@]}"}
     --objectives "${OBJECTIVE_LIST[@]}"
     --out_dir "$OUT_DIR"
     --shared_file_system

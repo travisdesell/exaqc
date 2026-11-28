@@ -141,6 +141,35 @@ def test_flag_reaches_the_loaders_and_images_are_refused() -> None:
         load_data(_args(dataset="mnist", test_fraction=0.1))
 
 
+def test_image_datasets_take_their_official_test_split() -> None:
+    """--test_samples loads a stratified slice of the official test split.
+
+    UCI datasets refuse the flag, as does a negative count. The image part needs
+    MNIST under ``data/`` and is skipped without it (it never downloads).
+    """
+
+    assert _args().test_samples is None
+    with pytest.raises(ValueError, match="only supported for the image"):
+        load_data(_args(test_samples=10))
+    with pytest.raises(ValueError, match="0 \\(whole split\\) or positive"):
+        load_data(_args(dataset="mnist", test_samples=-1))
+
+    if not (Path("data") / "MNIST" / "raw").is_dir():
+        pytest.skip("MNIST is not downloaded under data/")
+    # the files are present, so torchvision only checks them
+    image = {"dataset": "mnist", "training_samples": 50, "validation_samples": 20}
+
+    train, _ = load_data(_args(**image))
+    assert train.test_loader is None
+
+    train, _ = load_data(_args(**image, test_samples=30))
+    test_loader = train.test_loader
+    assert test_loader is not None and len(test_loader.dataset) == 30
+    # drawn from the official test split (10000 images), not the training one
+    assert len(test_loader.dataset.dataset) == 10000
+    assert (test_loader.label_counts > 0).sum() == 10  # stratified: every class
+
+
 def test_objective_records_test_metrics_without_changing_fitness() -> None:
     """Test metrics are added to the fitness; loss and target_metric are unchanged."""
 

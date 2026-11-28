@@ -379,6 +379,23 @@ def test_calibration_card_flag_builds_rates_and_wiring_from_a_chip(
     with pytest.raises(ValueError, match="builds the card from a chip"):
         PennyLaneNoiseModel.from_args(_parse(["--noise_device_card", "calibration"]))
 
+    # a 4-qubit circuit wired onto 3 chip qubits stops at start-up, not mid-run
+    from src.noise.pennylane_noise_model import noise_hyperparameters_from_args
+
+    short = _parse(
+        [
+            "--noise_device_card",
+            "calibration",
+            "--noise_calibration",
+            calibration,
+            "--noise_qubits",
+            "0,1,2",
+        ]
+    )
+    short.input_qubits, short.output_qubits = 4, 2
+    with pytest.raises(ValueError, match="lists 3 qubits but each circuit has 4"):
+        noise_hyperparameters_from_args(short)
+
 
 def _card_settings(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     """Device-card ``noise_*`` genome settings for the unit card.

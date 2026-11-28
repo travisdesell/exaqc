@@ -413,7 +413,8 @@ def noise_hyperparameters_from_args(args: argparse.Namespace) -> dict[str, Any]:
     Raises:
         ValueError: If a noise flag is out of range, the calibration file or chosen qubits cannot
             be used (see ``BaseNoiseModel.from_args``), or ``--noise_qubits``
-            does not list exactly one chip qubit per circuit wire.
+            does not list exactly one chip qubit per circuit wire (for chip
+            noise, and for a device card wired from a calibration).
     """
     hp = PennyLaneNoiseModel.from_args(args).to_hyperparameters()
 
@@ -421,9 +422,12 @@ def noise_hyperparameters_from_args(args: argparse.Namespace) -> dict[str, Any]:
     # outputs share the "input" register (see build_exaqc), so a circuit has
     # max(--input_qubits, --output_qubits) wires, fixed for the whole run.
     per_qubit = hp.get("noise_per_qubit")
-    if per_qubit is not None:
+    card_wiring = (hp.get("noise_device_card") or {}).get("wiring")
+    if per_qubit is not None or card_wiring is not None:
+        # chip noise, or a device card wired like a chip: one qubit per wire
         n_wires = max(args.input_qubits, args.output_qubits)
-        n_chosen = len(per_qubit["qubits"])
+        chosen = per_qubit if per_qubit is not None else card_wiring
+        n_chosen = len(chosen["qubits"])
         if n_chosen != n_wires:
             raise ValueError(
                 f"--noise_qubits lists {n_chosen} qubits but each circuit has "

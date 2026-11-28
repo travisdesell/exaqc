@@ -24,7 +24,11 @@
 # Environment variables (all optional):
 #   INPUT_QUBITS / OUTPUT_QUBITS
 #                    the circuit's qubits; default to each dataset's 2026 PPSN
-#                    settings (breast_cancer 8/1, iris 4/2, seeds 6/2, wine 4/2)
+#                    settings (breast_cancer 8/1, iris 4/2, seeds 6/2, wine 4/2),
+#                    and to 4/4 for mnist and fashion_mnist (which also get a
+#                    CNN encoder, sample caps and an official-test-set score;
+#                    see the job script, and download the data into DATA_DIR
+#                    first, since jobs never download)
 #   DEVICE_CARD      card name from device_cards/ or a card path (default
 #                    transmon_detuned_lindblad_markov); "none" for a noiseless
 #                    baseline; "calibration" to build the card from the IBM
@@ -33,8 +37,9 @@
 #   ALGORITHM        nsga2 (default) or nsga3. Part of the run name
 #   OBJECTIVES, NOISE_IDLE, NOISE_CALIBRATION, NOISE_QUBITS,
 #   MAX_POPULATION_SIZE, NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF,
-#   BATCH_SIZE, QIM, QOM, ENCODING, DECODING, TRAINING_SAMPLES,
-#   VALIDATION_SAMPLES, TEST_FRACTION, VALIDATION_FRACTION
+#   BATCH_SIZE, QIM, QOM, ENCODING, DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR,
+#   TRAINING_SAMPLES, VALIDATION_SAMPLES, TEST_FRACTION, VALIDATION_FRACTION,
+#   TEST_SAMPLES
 #                    read by the job script (see its comments for defaults) and
 #                    reaching it through sbatch's default environment export,
 #                    so set them on this command line. They do not change the
@@ -65,14 +70,14 @@ usage: sh scripts/submit_exaqc_moo_jobs.sh <min_run> <max_run> <tag> <dataset>
   max_run   last run index to submit (inclusive); one job per index
   tag       keyword for this run type (letters, digits, - and _); it names the
             job and its archive directory
-  dataset   breast_cancer, iris, seeds or wine
+  dataset   breast_cancer, iris, seeds, wine, mnist or fashion_mnist
 
 environment variables (see the comments at the top of this script):
   INPUT_QUBITS, OUTPUT_QUBITS, DEVICE_CARD, ALGORITHM, OBJECTIVES (quoted),
   NOISE_IDLE, NOISE_CALIBRATION, NOISE_QUBITS, MAX_POPULATION_SIZE,
   NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
-  DECODING, TRAINING_SAMPLES, VALIDATION_SAMPLES, TEST_FRACTION,
-  VALIDATION_FRACTION, N_TASKS, TIME_LIMIT, ACCOUNT,
+  DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
+  TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, N_TASKS, TIME_LIMIT, ACCOUNT,
   LOG_DIR, ARCHIVE_DIR, VENV, DRY_RUN
 USAGE
     exit 2
@@ -117,7 +122,9 @@ case "$DATASET" in
     iris) DEFAULT_IN=4 DEFAULT_OUT=2 ;;
     seeds) DEFAULT_IN=6 DEFAULT_OUT=2 ;;
     wine) DEFAULT_IN=4 DEFAULT_OUT=2 ;;
-    *) die "dataset must be one of: breast_cancer iris seeds wine, but found: $DATASET" ;;
+    # the image datasets: a CNN encoder feeding 4 qubits, as in scripts/run_mnist.sh
+    mnist | fashion_mnist) DEFAULT_IN=4 DEFAULT_OUT=4 ;;
+    *) die "dataset must be one of: breast_cancer iris seeds wine mnist fashion_mnist, but found: $DATASET" ;;
 esac
 INPUT_QUBITS=${INPUT_QUBITS:-$DEFAULT_IN}
 OUTPUT_QUBITS=${OUTPUT_QUBITS:-$DEFAULT_OUT}
@@ -134,7 +141,7 @@ case "$ALGORITHM" in
     *) die "ALGORITHM must be nsga2 or nsga3, but found: $ALGORITHM" ;;
 esac
 
-for setting in MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE TRAINING_SAMPLES VALIDATION_SAMPLES; do
+for setting in MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE TRAINING_SAMPLES VALIDATION_SAMPLES TEST_SAMPLES; do
     value=$(eval "printf '%s' \"\${$setting:-}\"")
     if [ -n "$value" ]; then
         is_whole_number "$value" ||

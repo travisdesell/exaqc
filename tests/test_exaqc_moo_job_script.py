@@ -44,6 +44,10 @@ _SETTINGS: tuple[str, ...] = (
     "VALIDATION_SAMPLES",
     "TEST_FRACTION",
     "VALIDATION_FRACTION",
+    "TEST_SAMPLES",
+    "LEARNING_RATE",
+    "ENCODER_CONFIG",
+    "DATA_DIR",
     "INPUT_QUBITS",
     "OUTPUT_QUBITS",
     "N_TASKS",
@@ -81,26 +85,29 @@ def _job_command(
         The finished process; on success its stdout is the search command.
     """
 
+    # run from the repository root, as the job is, so ENCODER_CONFIG resolves
     return subprocess.run(
         ["bash", str(JOB_SCRIPT), dataset, "8", "1", "run_name"],
         capture_output=True,
         text=True,
         env=_environment(**settings),
+        cwd=SCRIPTS.parent,
         check=False,
     )
 
 
-def _parsed(**settings: str) -> Any:
+def _parsed(dataset: str = "breast_cancer", **settings: str) -> Any:
     """Parses the job script's command with the entry point's parser.
 
     Args:
+        dataset: The dataset argument.
         **settings: Setting variables to set.
 
     Returns:
         The parsed arguments.
     """
 
-    result = _job_command(**settings)
+    result = _job_command(dataset, **settings)
     assert result.returncode == 0, result.stderr
     words = shlex.split(result.stdout)
     module = words.index("src.examples.classification_moo")
@@ -155,6 +162,45 @@ def test_noiseless_baseline_and_settings_reach_the_command() -> None:
 
     split = _parsed(TEST_FRACTION="0.1")
     assert (split.test_fraction, split.validation_fraction) == (0.1, 0.1)
+    assert split.test_samples is None  # the image test set is never asked for here
+    assert split.learning_rate == build_parser().get_default("learning_rate")
+
+
+@pytest.mark.parametrize("dataset", ["mnist", "fashion_mnist"])
+def test_image_jobs_get_a_cnn_sample_caps_and_the_official_test_set(
+    dataset: str,
+) -> None:
+    """Image datasets get the CNN encoder, image defaults and no downloads.
+
+    Args:
+        dataset: The image dataset.
+    """
+
+    args = _parsed(dataset)
+    assert args.dataset == dataset
+    assert args.encoding == "cnn"
+    assert args.encoder_config == "configs/mnist_cnn_1.json"
+    assert (args.training_samples, args.validation_samples, args.test_samples) == (
+        5000,
+        1000,
+        1000,
+    )
+    assert (args.batch_size, args.epochs, args.number_genomes) == (32, 20, 500)
+    assert args.learning_rate == 0.001
+    assert args.test_fraction == 0.0
+    assert not args.download_dataset and args.data_dir == "data"
+
+    uncapped = _parsed(
+        dataset,
+        TRAINING_SAMPLES="",
+        TEST_SAMPLES="",
+        LEARNING_RATE="0.0005",
+        DATA_DIR="/datasets",
+    )
+    assert uncapped.training_samples is None
+    assert uncapped.test_samples is None
+    assert uncapped.learning_rate == 0.0005
+    assert uncapped.data_dir == "/datasets"
 
 
 @pytest.mark.parametrize(
@@ -164,16 +210,23 @@ def test_noiseless_baseline_and_settings_reach_the_command() -> None:
         {"NOISE_IDLE": "yes"},
         {"EPOCHS": "-1"},
         {"OBJECTIVES": "loss;rm"},
+        {"LEARNING_RATE": "fast"},
+        {"DATASET": "mnist", "TEST_FRACTION": "0.1"},
+        {"DATASET": "mnist", "TEST_SAMPLES": "-5"},
+        {"DATASET": "mnist", "ENCODER_CONFIG": "configs/missing.json"},
     ],
 )
 def test_bad_settings_are_rejected(settings: dict[str, str]) -> None:
     """Malformed settings stop the job script with a message.
 
     Args:
-        settings: The bad setting.
+        settings: The bad setting, plus ``DATASET`` to run it on (the job's
+            dataset argument, not an environment variable).
     """
 
-    result = _job_command(**settings)
+    settings = dict(settings)
+    dataset = settings.pop("DATASET", "breast_cancer")
+    result = _job_command(dataset, **settings)
     assert result.returncode != 0
     assert "error:" in result.stderr
 
@@ -219,10 +272,20 @@ def test_submit_names_jobs_and_archives_by_card_and_algorithm() -> None:
     assert no_chip.returncode != 0
 
     bad = subprocess.run(
-        ["sh", str(SUBMIT_SCRIPT), "1", "1", "card", "mnist"],
+        ["sh", str(SUBMIT_SCRIPT), "1", "1", "card", "cifar10"],
         capture_output=True,
         text=True,
         env=_environment(),
         check=False,
     )
     assert bad.returncode != 0
+
+    image = subprocess.run(
+        ["sh", str(SUBMIT_SCRIPT), "1", "1", "img", "fashion_mnist"],
+        capture_output=True,
+        text=True,
+        env=_environment(),
+        check=True,
+    )
+    name = "exaqc_moo_img_fashion_mnist_transmon_detuned_lindblad_markov_nsga2_1"
+    assert shlex.split(image.stdout)[-4:] == ["fashion_mnist", "4", "4", name]

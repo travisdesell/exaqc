@@ -843,6 +843,7 @@ mpiexec -n 12 python3 -m src.examples.classification \
 | `--validation_batch_size` | = `--batch_size` | Validation batch size |
 | `--validation_fraction` | `0.1` | Validation fraction: of an image dataset's training split, or of a UCI dataset's rows when `--test_fraction` is given (a UCI dataset without a test set always splits 80/20) |
 | `--test_fraction` | `0.0` | UCI only: fraction of the rows set aside first as a test set the search never sees (`0.1` with `--validation_fraction 0.1` gives 80/10/10); each genome's best weights are scored on it after training and recorded as `test_loss` / `test_accuracy`, never used for selection |
+| `--test_samples` | unset (no test set) | Image datasets only: score each genome's best weights on this many stratified samples of the dataset's official test split (`0` for the whole split), recorded as `test_loss` / `test_accuracy`, never used for selection |
 | `--normalization` | `minmax` | `none`, `zscore`, `minmax`; fitted on the training rows only |
 | `--training_samples` / `--validation_samples` | all | Cap the splits for quick runs |
 | `--data_dir` | `data` | Where datasets are stored |
@@ -879,7 +880,12 @@ which prints each run's best genome by `loss` (or, for a
 front over the recorded objectives and that front's best by the first
 objective) with its test metrics, the mean and standard deviation of the best
 genomes' test accuracy and loss across runs, and with `--csv` every reported
-row. Image datasets do not take `--test_fraction` yet.
+row. Image datasets already have an official test split, so they take
+`--test_samples N` instead of `--test_fraction`: each genome is scored on a
+fixed stratified `N`-image slice of it (`0` for all of it), recorded the same
+way. For the CNN encoder, pass `--learning_rate 0.001` (as
+`scripts/run_mnist.sh` does): at the default `0.005` its `tanh` output
+saturates within an epoch and the encoder stops learning.
 
 **Script.** [`scripts/run_classification.sh`](./scripts/run_classification.sh)
 runs the non-vision datasets locally, configured by the
@@ -1021,7 +1027,12 @@ or local wrapper script yet.
 submits one Slurm job per run of [`scripts/exaqc_moo_job.sh`](./scripts/exaqc_moo_job.sh)
 (written for RIT's tigris partition: one 144-rank node, `spack load openmpi`,
 `python3.12`), each a noise-aware search on a UCI dataset with the 2026 PPSN
-qubit counts (`breast_cancer` 8/1, `iris` 4/2, `seeds` 6/2, `wine` 4/2). Each
+qubit counts (`breast_cancer` 8/1, `iris` 4/2, `seeds` 6/2, `wine` 4/2), or on
+`mnist` / `fashion_mnist` with 4/4 qubits behind a CNN encoder. The image runs
+change several defaults (marked *images* below), score every genome on the
+official test split, and never download (every rank would race to), so fetch
+the dataset into `DATA_DIR` once on the login node first, e.g.
+`python3 -c "import torchvision; torchvision.datasets.FashionMNIST('data', download=True)"`. Each
 run's job, logs and archive share one name,
 `exaqc_moo_<tag>_<dataset>_<card>_<algorithm>_<run>`, and a resubmitted run
 continues its archive:
@@ -1030,6 +1041,7 @@ continues its archive:
 sh scripts/submit_exaqc_moo_jobs.sh 1 5 card breast_cancer
 DEVICE_CARD=none sh scripts/submit_exaqc_moo_jobs.sh 1 5 baseline breast_cancer
 ALGORITHM=nsga3 OBJECTIVES="loss:1 p_fail:1 total_time_ns:1" sh scripts/submit_exaqc_moo_jobs.sh 1 3 three_obj wine
+sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
 ```
 
 | Variable | Default | Description |
@@ -1039,14 +1051,18 @@ ALGORITHM=nsga3 OBJECTIVES="loss:1 p_fail:1 total_time_ns:1" sh scripts/submit_e
 | `OBJECTIVES` | `loss:1 p_fail:1` (`loss:1 n_enabled_gates:1` without a card) | `--objectives`, as one quoted value |
 | `NOISE_IDLE` | `1` | `--noise_idle` (`1`) or `--no-noise_idle` (`0`) |
 | `NOISE_CALIBRATION` / `NOISE_QUBITS` | unset | Chip wiring for the card (`--noise_calibration` / `--noise_qubits`) |
-| `INPUT_QUBITS` / `OUTPUT_QUBITS` | the dataset's PPSN values | `--input_qubits` / `--output_qubits` |
-| `QIM` / `QOM` / `ENCODING` / `DECODING` | `ry` / `probs` / `linear` / `linear` | `-qim` / `-qom` / `--encoding` / `--decoding` |
-| `MAX_POPULATION_SIZE` / `NUMBER_GENOMES` | `30` / `2000` | `--max_population_size` / `--number_genomes` |
-| `EPOCHS` / `IMPROVEMENT_CUTOFF` / `BATCH_SIZE` | `30` / `3` / `3` | Trainer settings |
-| `TRAINING_SAMPLES` / `VALIDATION_SAMPLES` | unset (all) | `--training_samples` / `--validation_samples`, the main knob for a quicker noisy run |
-| `TEST_FRACTION` / `VALIDATION_FRACTION` | unset / `0.1` | `--test_fraction` / `--validation_fraction`, passed only when `TEST_FRACTION` is set (e.g. `TEST_FRACTION=0.1` for an 80/10/10 split with held-out test metrics) |
+| `INPUT_QUBITS` / `OUTPUT_QUBITS` | the dataset's PPSN values (*images*: `4` / `4`) | `--input_qubits` / `--output_qubits` |
+| `QIM` / `QOM` / `ENCODING` / `DECODING` | `ry` / `probs` / `linear` (*images*: `cnn`) / `linear` | `-qim` / `-qom` / `--encoding` / `--decoding` |
+| `ENCODER_CONFIG` | `configs/mnist_cnn_1.json` | `--encoder_config`, passed when `ENCODING` is `cnn` |
+| `LEARNING_RATE` | unset, the parser's `0.005` (*images*: `0.001`) | `--learning_rate`; empty keeps the parser default |
+| `MAX_POPULATION_SIZE` / `NUMBER_GENOMES` | `30` / `2000` (*images*: `500`) | `--max_population_size` / `--number_genomes` |
+| `EPOCHS` / `IMPROVEMENT_CUTOFF` / `BATCH_SIZE` | `30` / `3` / `3` (*images*: `20` / `3` / `32`) | Trainer settings |
+| `TRAINING_SAMPLES` / `VALIDATION_SAMPLES` | unset (all) (*images*: `5000` / `1000`; empty for all) | `--training_samples` / `--validation_samples`, the main knob for a quicker noisy run |
+| `TEST_FRACTION` / `VALIDATION_FRACTION` | unset / `0.1` | UCI: `--test_fraction` / `--validation_fraction`, passed only when `TEST_FRACTION` is set (e.g. `TEST_FRACTION=0.1` for an 80/10/10 split with held-out test metrics) |
+| `TEST_SAMPLES` | `1000` | Images: `--test_samples`, the official-test-split images each genome is scored on (`0` for all 10000, empty for none) |
+| `DATA_DIR` | `data` | Images: `--data_dir` (passed with `--no-download_dataset`) |
 | `N_TASKS` | `144` | MPI ranks on the one node (`--ntasks`) |
-| `TIME_LIMIT` / `ACCOUNT` | the job script's (`1-00:00:00` / `neuroevolution`) | Slurm `-t` / `-A` |
+| `TIME_LIMIT` / `ACCOUNT` | the job script's (`1-00:00:00` / `examm-rnn`) | Slurm `-t` / `-A` |
 | `LOG_DIR` / `ARCHIVE_DIR` / `VENV` | `~/logs/exaqc_moo` / `~/genome_archives` / `~/envs/exaqc` | Slurm logs, archives, and the venv the job activates |
 | `DRY_RUN` | unset | Print the `sbatch` commands (or, for the job script, the search command) instead of running them |
 

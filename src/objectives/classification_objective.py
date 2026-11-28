@@ -18,6 +18,7 @@ from src.circuits.circuit import CircuitGenome
 from src.datasets.classification_loaders import (
     IMAGE_DATASETS,
     get_image_dataloaders,
+    get_image_test_dataloader,
     get_uci_dataloaders,
 )
 from src.evolution.objective import Objective
@@ -167,20 +168,26 @@ def load_data(
             dataset-loading fields).
 
     Returns:
-        Training and validation dataloaders. For a UCI dataset with a
-        ``test_fraction`` above 0, the training loader's ``test_loader``
-        attribute holds the held-out test loader (``None`` otherwise).
+        Training and validation dataloaders. The training loader's
+        ``test_loader`` attribute holds the test loader when one was asked for
+        (``None`` otherwise): for a UCI dataset, the rows held out by a
+        ``test_fraction`` above 0; for an image dataset, ``test_samples``
+        stratified samples of the official test split (0 for all of it).
 
     Raises:
-        ValueError: If a test set is asked for on an image dataset (they are
-            not split for one yet).
+        ValueError: If ``test_fraction`` is given for an image dataset,
+            ``test_samples`` for a UCI one, or ``test_samples`` is negative.
     """
     test_fraction = float(getattr(args, "test_fraction", 0.0) or 0.0)
+    test_samples = getattr(args, "test_samples", None)
     if args.dataset in IMAGE_DATASETS:
         if test_fraction > 0.0:
             raise ValueError(
-                "--test_fraction is only supported for the UCI datasets so far."
+                "--test_fraction is only supported for the UCI datasets; image "
+                "datasets use their official test split via --test_samples."
             )
+        if test_samples is not None and test_samples < 0:
+            raise ValueError("--test_samples must be 0 (whole split) or positive.")
         training_loader, validation_loader = get_image_dataloaders(
             args.dataset,
             data_dir=args.data_dir,
@@ -195,8 +202,23 @@ def load_data(
             pin_memory=args.pin_memory,
         )
         training_loader.test_loader = None
+        if test_samples is not None:
+            training_loader.test_loader = get_image_test_dataloader(
+                args.dataset,
+                data_dir=args.data_dir,
+                testing_samples=test_samples or None,
+                batch_size=args.validation_batch_size or args.batch_size,
+                download=args.download_dataset,
+                num_workers=args.num_workers,
+                pin_memory=args.pin_memory,
+            )
         return training_loader, validation_loader
 
+    if test_samples is not None:
+        raise ValueError(
+            "--test_samples is only supported for the image datasets; UCI datasets "
+            "hold out a test set with --test_fraction."
+        )
     training_loader, validation_loader = get_uci_dataloaders(
         args.dataset,
         normalize=args.normalization,
