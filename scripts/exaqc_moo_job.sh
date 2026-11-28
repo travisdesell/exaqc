@@ -19,7 +19,7 @@
 # VALIDATION_FRACTION, DRY_RUN, ARCHIVE_DIR and VENV.
 #
 #SBATCH -J exaqc_moo
-#SBATCH -t 1-00:00:00
+#SBATCH -t 2-00:00:00
 #SBATCH -A examm-rnn -p tigris
 #SBATCH --nodes=1
 #SBATCH --ntasks=144
