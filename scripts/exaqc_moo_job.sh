@@ -79,9 +79,9 @@ MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
 #: early stopping).
 #: Training batch size (image datasets: 32).
 #: The classical encoder: linear, or cnn for the image datasets.
-#: Caps on the training and validation sets (unset uses all of them; image
-#: datasets: 5000 and 1000). Noisy simulation is costly, so these are the main
-#: knob for a quicker run.
+#: Caps on the training and validation sets (unset uses all of them, for every
+#: dataset). Noisy simulation is costly, so these are the main knob for a
+#: quicker run.
 #: Adam learning rate (--learning_rate). Image datasets: 0.001, since at the
 #: parser's 0.005 the CNN encoder's tanh output saturates within an epoch and
 #: stops learning; empty keeps the parser default (the UCI default).
@@ -91,8 +91,8 @@ if [ "$IS_IMAGE" = 1 ]; then
     EPOCHS=${EPOCHS:-20}
     BATCH_SIZE=${BATCH_SIZE:-32}
     ENCODING=${ENCODING:-cnn}
-    TRAINING_SAMPLES=${TRAINING_SAMPLES-5000}
-    VALIDATION_SAMPLES=${VALIDATION_SAMPLES-1000}
+    TRAINING_SAMPLES=${TRAINING_SAMPLES:-}
+    VALIDATION_SAMPLES=${VALIDATION_SAMPLES:-}
 else
     LEARNING_RATE=${LEARNING_RATE:-}
     NUMBER_GENOMES=${NUMBER_GENOMES:-2000}
@@ -121,10 +121,10 @@ DATA_DIR=${DATA_DIR:-data}
 #: (passed to --test_fraction, with --validation_fraction VALIDATION_FRACTION),
 #: e.g. TEST_FRACTION=0.1 for an 80/10/10 split; unset, there is no test set.
 #: Images: TEST_SAMPLES stratified samples of the official test split (passed
-#: to --test_samples; 0 for all of it, empty for no test set; default 1000).
+#: to --test_samples; 0, the default, for all of it, empty for no test set).
 TEST_FRACTION=${TEST_FRACTION:-}
 VALIDATION_FRACTION=${VALIDATION_FRACTION:-0.1}
-TEST_SAMPLES=${TEST_SAMPLES-1000}
+TEST_SAMPLES=${TEST_SAMPLES-0}
 
 if [ $# -ne 4 ]; then
     echo "usage: $0 <dataset> <input_qubits> <output_qubits> <run_name>" >&2

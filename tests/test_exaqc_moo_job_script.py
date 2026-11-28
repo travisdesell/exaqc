@@ -180,27 +180,30 @@ def test_image_jobs_get_a_cnn_sample_caps_and_the_official_test_set(
     assert args.dataset == dataset
     assert args.encoding == "cnn"
     assert args.encoder_config == "configs/mnist_cnn_1.json"
+    # whole splits: no caps, and 0 asks for the entire official test split
     assert (args.training_samples, args.validation_samples, args.test_samples) == (
-        5000,
-        1000,
-        1000,
+        None,
+        None,
+        0,
     )
     assert (args.batch_size, args.epochs, args.number_genomes) == (32, 20, 500)
     assert args.learning_rate == 0.001
     assert args.test_fraction == 0.0
     assert not args.download_dataset and args.data_dir == "data"
 
-    uncapped = _parsed(
+    changed = _parsed(
         dataset,
-        TRAINING_SAMPLES="",
+        TRAINING_SAMPLES="2000",
+        VALIDATION_SAMPLES="500",
         TEST_SAMPLES="",
         LEARNING_RATE="0.0005",
         DATA_DIR="/datasets",
     )
-    assert uncapped.training_samples is None
-    assert uncapped.test_samples is None
-    assert uncapped.learning_rate == 0.0005
-    assert uncapped.data_dir == "/datasets"
+    assert changed.training_samples == 2000
+    assert changed.validation_samples == 500
+    assert changed.test_samples is None
+    assert changed.learning_rate == 0.0005
+    assert changed.data_dir == "/datasets"
 
 
 @pytest.mark.parametrize(

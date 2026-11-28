@@ -1057,9 +1057,9 @@ sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
 | `LEARNING_RATE` | unset, the parser's `0.005` (*images*: `0.001`) | `--learning_rate`; empty keeps the parser default |
 | `MAX_POPULATION_SIZE` / `NUMBER_GENOMES` | `30` / `2000` (*images*: `500`) | `--max_population_size` / `--number_genomes` |
 | `EPOCHS` / `IMPROVEMENT_CUTOFF` / `BATCH_SIZE` | `30` / `3` / `3` (*images*: `20` / `3` / `32`) | Trainer settings |
-| `TRAINING_SAMPLES` / `VALIDATION_SAMPLES` | unset (all) (*images*: `5000` / `1000`; empty for all) | `--training_samples` / `--validation_samples`, the main knob for a quicker noisy run |
+| `TRAINING_SAMPLES` / `VALIDATION_SAMPLES` | unset (all) | `--training_samples` / `--validation_samples`, the main knob for a quicker noisy run |
 | `TEST_FRACTION` / `VALIDATION_FRACTION` | unset / `0.1` | UCI: `--test_fraction` / `--validation_fraction`, passed only when `TEST_FRACTION` is set (e.g. `TEST_FRACTION=0.1` for an 80/10/10 split with held-out test metrics) |
-| `TEST_SAMPLES` | `1000` | Images: `--test_samples`, the official-test-split images each genome is scored on (`0` for all 10000, empty for none) |
+| `TEST_SAMPLES` | `0` (all 10000) | Images: `--test_samples`, the official-test-split images each genome is scored on (`0` for all of them, empty for none) |
 | `DATA_DIR` | `data` | Images: `--data_dir` (passed with `--no-download_dataset`) |
 | `N_TASKS` | `144` | MPI ranks on the one node (`--ntasks`) |
 | `TIME_LIMIT` / `ACCOUNT` | the job script's (`1-00:00:00` / `examm-rnn`) | Slurm `-t` / `-A` |
