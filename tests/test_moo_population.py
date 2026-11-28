@@ -359,7 +359,9 @@ def test_noise_gap_compares_a_trained_genome_with_its_noiseless_self(
         assert "noise_gap" not in genome.fitness
         return
     assert {"noise_gap", "noise_gap_accuracy"} <= set(genome.fitness)
-    assert genome.fitness["noise_gap"] != 0.0  # 20% depolarizing changes the loss
+    # 20% depolarizing changes the loss; the gap is a size, never negative
+    assert genome.fitness["noise_gap"] > 0.0
+    assert genome.fitness["noise_gap_accuracy"] >= 0.0
     assert "noise_gap" not in genome.metadata.get("initial_fitness", {})
     parse_objectives(["loss", "noise_gap"])  # selectable
 

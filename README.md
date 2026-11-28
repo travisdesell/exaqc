@@ -973,11 +973,13 @@ errors), `total_time_ns` (the circuit's duration on the card's device) and
 `n_entanglers` (its `cx` count, routing moves included). Under any noise
 (a device card, chip noise or a synthetic `--noise_type`) it also records how
 much the noise actually costs the trained genome: its best weights are scored
-once more on the validation set without noise, giving `noise_gap` (validation
-loss with noise minus without) and `noise_gap_accuracy` (validation accuracy
-without noise minus with). Both are lower-is-better, near 0 when the noise
-barely matters, and can dip below 0 by chance (a decoder trained under noise
-may do slightly worse without it); the extra pass is noiseless and cheap.
+once more on the validation set without noise, giving `noise_gap` (the absolute
+difference between validation loss with and without noise) and
+`noise_gap_accuracy` (the same for validation accuracy). Both are
+lower-is-better and near 0 when the noise barely matters; the extra pass is
+noiseless and cheap. They are absolute on purpose: a signed gap rewards
+genomes that are far worse *without* noise, and a search minimizing it drifts
+to circuits whose losses explode.
 
 ```
 python3 -m src.examples.classification_moo \

@@ -12,9 +12,9 @@ Every genome's fitness holds the standard classification keys (``loss`` and
 (``--noise_device_card``) it also holds the card's simulation-free hardware
 keys ``p_fail`` (the chance that any gate or wait errs), ``total_time_ns`` (the
 circuit's duration) and ``n_entanglers`` (its ``cx`` count, routing included).
-Under any noise it holds ``noise_gap`` and ``noise_gap_accuracy``: how much
-worse the trained genome's validation loss and accuracy are with the noise
-than without it. Any of these can be chosen as an objective with ``--objectives NAME:SIGN``,
+Under any noise it holds ``noise_gap`` and ``noise_gap_accuracy``: how far the
+trained genome's validation loss and accuracy move (in either direction) when
+its noise is removed. Any of these can be chosen as an objective with ``--objectives NAME:SIGN``,
 where a sign of ``1`` minimizes and ``-1`` maximizes. The default minimizes
 loss and the number of enabled gates.
 
@@ -170,11 +170,10 @@ class MultiObjectiveClassificationObjective(ClassificationObjective):
             genome: A genome this objective has just trained.
 
         Returns:
-            ``noise_gap`` (validation loss with noise minus without; lower is
-            better, near 0 when the noise barely matters) and
-            ``noise_gap_accuracy`` (validation mean class accuracy without
-            noise minus with; lower is better), or nothing when the genome runs
-            without noise.
+            ``noise_gap`` (the absolute difference between validation loss
+            with and without noise; lower is better, near 0 when the noise
+            barely matters) and ``noise_gap_accuracy`` (the same for validation
+            mean class accuracy), or nothing when the genome runs without noise.
         """
 
         if not PennyLaneNoiseModel.from_hyperparameters(
@@ -193,9 +192,13 @@ class MultiObjectiveClassificationObjective(ClassificationObjective):
         )
         noisy = genome.metadata["best_validation_metrics"]
         return {
-            "noise_gap": float(noisy["loss"]) - float(noiseless["loss"]),
-            "noise_gap_accuracy": float(noiseless["mean_class_accuracy"]["mean"])
-            - float(noisy["mean_class_accuracy"]["mean"]),
+            # absolute: a signed gap is minimized by genomes that are far worse
+            # *without* noise (their loss explodes), which a search exploits
+            "noise_gap": abs(float(noisy["loss"]) - float(noiseless["loss"])),
+            "noise_gap_accuracy": abs(
+                float(noiseless["mean_class_accuracy"]["mean"])
+                - float(noisy["mean_class_accuracy"]["mean"])
+            ),
         }
 
 
