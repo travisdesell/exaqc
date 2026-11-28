@@ -19,7 +19,7 @@
 # TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, DRY_RUN, ARCHIVE_DIR and VENV.
 #
 #SBATCH -J exaqc_moo
-#SBATCH -t 2-00:00:00
+#SBATCH -t 3-00:00:00
 #SBATCH -A examm-rnn -p tigris
 #SBATCH --nodes=1
 #SBATCH --ntasks=144
@@ -279,6 +279,11 @@ if [ -n "${DRY_RUN:-}" ]; then
 fi
 
 export PMIX_MCA_psec="^munge"
+
+# One thread per rank: the node's cores are already shared out one per MPI
+# rank, so PyTorch / BLAS starting a thread per core in every rank would
+# oversubscribe the node many times over.
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
 spack load openmpi /ttqroyz
 
