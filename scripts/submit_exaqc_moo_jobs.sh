@@ -118,7 +118,7 @@ is_tag "$TAG" ||
 
 # Each dataset's qubit counts from the 2026 PPSN experiments, unless overridden.
 case "$DATASET" in
-    breast_cancer) DEFAULT_IN=8 DEFAULT_OUT=1 ;;
+    breast_cancer) DEFAULT_IN=8 DEFAULT_OUT=8 ;;
     iris) DEFAULT_IN=4 DEFAULT_OUT=2 ;;
     seeds) DEFAULT_IN=6 DEFAULT_OUT=2 ;;
     wine) DEFAULT_IN=4 DEFAULT_OUT=2 ;;
