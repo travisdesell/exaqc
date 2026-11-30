@@ -1537,6 +1537,7 @@
           h("span", {}, "task ", h("b", { text: `${label(summary.task)} · ${summary.task_target ?? "—"}` })),
           h("span", {}, "backend ", h("b", { text: summary.target ?? "—" })),
           h("span", {}, "strategy ", h("b", { text: summary.population_strategy ?? "—" })),
+          h("span", {}, "inheritance ", h("b", { text: (summary.inheritance && summary.inheritance.mode) || "lamarckian" })),
           h("span", {}, h("b", { text: formatNumber(summary.genomes) }), " genomes"),
           h("span", { title: formatTime(summary.last_saved_at) }, "updated ", h("b", { text: formatAgo(summary.last_saved_at) })),
           h("span", { text: `started ${formatTime(summary.start_time)}` }),
@@ -2697,6 +2698,8 @@
               config.c_s !== undefined ? h("span", {}, "c_s ", h("b", { text: String(config.c_s) })) : null,
               config.c_q !== undefined ? h("span", {}, "c_q ", h("b", { text: String(config.c_q) })) : null,
               config.c_c !== undefined ? h("span", {}, "c_c ", h("b", { text: String(config.c_c) })) : null,
+              h("span", {}, "inheritance ", h("b", { text: (run.inheritance && run.inheritance.mode) || "lamarckian" })),
+              h("span", { text: "distance from the retained genome" }),
               config.neat_c1 !== undefined ? h("span", {}, "c1 ", h("b", { text: String(config.neat_c1) })) : null,
               config.neat_c2 !== undefined ? h("span", {}, "c2 ", h("b", { text: String(config.neat_c2) })) : null,
               config.neat_c3 !== undefined ? h("span", {}, "c3 ", h("b", { text: String(config.neat_c3) })) : null
@@ -2853,7 +2856,7 @@
         if (tab === "gates") return renderGates(genome);
         if (tab === "lineage") return renderLineage(summary, genome, children, parentIslands, parentSpecies);
         if (tab === "notes") return [renderAnnotations(number)];
-        return renderCommands(number, commands);
+        return renderCommands(number, commands, payload.has_learned_checkpoint);
       }
 
       const tabBar = h(
@@ -2885,7 +2888,11 @@
           h("h2", { text: `Genome ${number}` }),
           legendItem(insertColor, label(summary.insert_type)),
           h("span", { class: "spacer" }),
+          h("span", { class: "meta", text: payload.inheritance_mode || "lamarckian" }),
           h("a", { class: "download-json", href: `/api/runs/${index}/genomes/${number}.json`, download: `genome_${number}.json`, text: "Download JSON" }),
+          payload.has_learned_checkpoint
+            ? h("a", { class: "download-json", href: `/api/runs/${index}/genomes/${number}.learned.json`, download: `genome_${number}.learned.json`, text: "Download learned checkpoint" })
+            : null,
           h("button", { type: "button", text: "Close", onclick: () => (location.hash = `#/run/${index}`) })
         ),
         h(
@@ -3408,11 +3415,14 @@
       return graph;
     }
 
-    function renderCommands(number, commands) {
+    function renderCommands(number, commands, hasLearnedCheckpoint) {
       return [
         ...Object.entries(commands).map(([name, command]) => [h("h3", { text: name }), h("div", { class: "command" }, h("pre", { text: command }), copyButton(command))]).flat(),
         h("h3", { text: "Genome JSON" }),
         h("a", { href: `/api/runs/${index}/genomes/${number}.json`, download: `genome_${number}.json`, text: `Download genome_${number}.json` }),
+        hasLearnedCheckpoint
+          ? h("a", { href: `/api/runs/${index}/genomes/${number}.learned.json`, download: `genome_${number}.learned.json`, text: `Download genome_${number}.learned.json` })
+          : null,
       ];
     }
 

@@ -1076,8 +1076,10 @@ class DashboardTools:
         Returns:
             Its ``summary``, the serialized ``genome``, its ``children``, each
             parent's island (``parent_islands``), parent's species
-            (``parent_species``), copy-ready ``commands`` and a
-            ``dashboard_url``.
+            (``parent_species``), ``inheritance_mode``,
+            ``has_learned_checkpoint``, copy-ready ``commands`` and a
+            ``dashboard_url``. The serialized genome is the heritable state
+            (birth weights under Baldwinian inheritance).
 
         Raises:
             KeyError: If there is no such run or genome.

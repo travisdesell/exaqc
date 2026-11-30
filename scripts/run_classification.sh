@@ -89,6 +89,9 @@ BATCH_SIZE=${BATCH_SIZE:-3}
 #: Genomes the run evaluates.
 NUMBER_GENOMES=${NUMBER_GENOMES:-1000}
 
+#: What offspring inherit: lamarckian (trained weights) or baldwinian (birth weights).
+INHERITANCE_MODE=${INHERITANCE_MODE:-lamarckian}
+
 #: The gates the search may use, as one quoted, space-separated value.
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
 
@@ -177,6 +180,7 @@ require_positive EPOCHS "$EPOCHS"
 require_whole_number IMPROVEMENT_CUTOFF "$IMPROVEMENT_CUTOFF"
 require_positive BATCH_SIZE "$BATCH_SIZE"
 require_positive NUMBER_GENOMES "$NUMBER_GENOMES"
+require_choice INHERITANCE_MODE "$INHERITANCE_MODE" "lamarckian baldwinian"
 
 case "$USE_ONLY" in
     *[!a-z0-9\ ]*) die "USE_ONLY must be space-separated gate names (lowercase letters and digits), but found: $USE_ONLY" ;;
@@ -260,6 +264,7 @@ COMMAND=(
     --input_qubits "$INPUT_QUBITS"
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
+    --inheritance_mode "$INHERITANCE_MODE"
     --epochs "$EPOCHS"
     --improvement_cutoff "$IMPROVEMENT_CUTOFF"
     --batch_size "$BATCH_SIZE"

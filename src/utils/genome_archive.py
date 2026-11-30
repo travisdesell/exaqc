@@ -411,6 +411,20 @@ def genome_member_name(genome_number: int) -> str:
     return f"all_genomes/genome_{genome_number}.json"
 
 
+def learned_checkpoint_member_name(genome_number: int) -> str:
+    """Returns the archive member name of a Baldwinian learned checkpoint.
+
+    Args:
+        genome_number: The genome the checkpoint was trained from.
+
+    Returns:
+        The member path, e.g. ``learned/genome_12.json``. The heritable genome
+        stays at :func:`genome_member_name`.
+    """
+
+    return f"learned/genome_{genome_number}.json"
+
+
 def resolve_archive_path(path: str) -> str:
     """Resolves a run directory or an archive file to the archive's path.
 
@@ -444,25 +458,31 @@ def load_genome_dict(
     genome_path: str | None = None,
     archive: str | None = None,
     genome_number: int | None = None,
+    learned_checkpoint: bool = False,
 ) -> dict[str, Any]:
     """Loads a serialized genome from a JSON file or from a run's archive.
 
     Exactly one source must be given: a ``genome_path`` to a JSON file, or an
     ``archive`` (a ``genomes.sqlar`` file or its run directory) together with
-    the ``genome_number`` to read from it.
+    the ``genome_number`` to read from it. ``learned_checkpoint`` loads the
+    trained phenotype a Baldwinian run stored beside the heritable genome, and
+    only from an archive.
 
     Args:
         genome_path: Path to a genome JSON file.
         archive: Path to a genome archive or the run directory holding one.
         genome_number: The genome to read from ``archive``.
+        learned_checkpoint: When True, read ``learned/genome_<n>.json`` instead
+            of the heritable genome.
 
     Returns:
         The serialized genome dict, as written by ``CircuitGenome.to_dict``.
 
     Raises:
         ValueError: If both or neither source is given, if ``genome_number`` is
-            missing for an archive (or given with a JSON file), or if the
-            archive holds no such genome.
+            missing for an archive (or given with a JSON file), if a learned
+            checkpoint is requested from a JSON file or the archive has none,
+            or if the archive holds no such genome.
         FileNotFoundError: If the file or archive does not exist.
         json.JSONDecodeError: If a JSON file is not valid JSON.
     """
@@ -473,6 +493,11 @@ def load_genome_dict(
         )
 
     if genome_path is not None:
+        if learned_checkpoint:
+            raise ValueError(
+                "A learned checkpoint is stored in the run archive. "
+                "Pass --archive and --genome_number with --learned_checkpoint."
+            )
         if genome_number is not None:
             raise ValueError(
                 "A genome number is only used when loading from a genome archive."
@@ -487,6 +512,8 @@ def load_genome_dict(
 
     with GenomeArchive.open_readonly(archive) as reader:
         try:
+            if learned_checkpoint:
+                return reader.get_learned_checkpoint(genome_number)
             return reader.get_genome_dict(genome_number)
         except KeyError as error:
             raise ValueError(str(error.args[0])) from error
@@ -511,7 +538,8 @@ def add_genome_source_arguments(
 
     Returns:
         None. Mutates ``parser`` by adding ``--genome_json`` and ``--archive``
-        (as a required, mutually exclusive pair) and ``--genome_number``.
+        (as a required, mutually exclusive pair), ``--genome_number`` and
+        ``--learned_checkpoint``.
     """
 
     source = parser.add_mutually_exclusive_group(required=True)
@@ -530,6 +558,16 @@ def add_genome_source_arguments(
         type=int,
         default=None,
         help="Number of the genome to load from --archive.",
+    )
+    parser.add_argument(
+        "--learned_checkpoint",
+        action="store_true",
+        help=(
+            "Load the trained weights a Baldwinian run stored beside the genome "
+            "(learned/genome_<n>.json) instead of the birth weights kept for "
+            "reproduction. Requires --archive. Lamarckian genomes have no separate "
+            "checkpoint; the archived genome is already the trained one."
+        ),
     )
 
 
@@ -554,6 +592,8 @@ def check_genome_source_arguments(
         parser.error("--genome_number is required with --archive.")
     if args.archive is None and args.genome_number is not None:
         parser.error("--genome_number can only be used with --archive.")
+    if getattr(args, "learned_checkpoint", False) and args.archive is None:
+        parser.error("--learned_checkpoint requires --archive and --genome_number.")
 
 
 def iter_run_genome_dicts(run_dir: str) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -1422,6 +1462,7 @@ class GenomeArchive:
         insertion: int,
         island: int | None = None,
         species: int | None = None,
+        learned_checkpoint: dict[str, Any] | None = None,
     ) -> bool:
         """Stores an evaluated genome, its summary row and its parent links.
 
@@ -1434,8 +1475,12 @@ class GenomeArchive:
                 this one was (its position in the search's insertion order).
             island: The island the genome was inserted into, for island
                 strategies.
-            species: The species the genome was assigned to, for speciation
-                strategies.
+        species: The species the genome was assigned to, for speciation
+            strategies.
+        learned_checkpoint: The trained phenotype of a Baldwinian evaluation,
+            stored as ``learned/genome_<n>.json``. ``None`` stores only the
+            heritable genome, which is the Lamarckian case and the whole genome
+            for archives written before checkpoints existed.
 
         Returns:
             True if the genome was stored, False if the write was given up on
@@ -1450,6 +1495,13 @@ class GenomeArchive:
         serialized = genome.to_dict()
         genome_number = int(serialized["genome_number"])
         data = json.dumps(serialized, ensure_ascii=False, indent=4).encode("utf-8")
+        checkpoint_data = (
+            None
+            if learned_checkpoint is None
+            else json.dumps(learned_checkpoint, ensure_ascii=False, indent=4).encode(
+                "utf-8"
+            )
+        )
 
         metadata = serialized.get("metadata") or {}
         gates = serialized.get("gates") or []
@@ -1537,6 +1589,18 @@ class GenomeArchive:
                     _encode_member(data),
                 ),
             )
+            if checkpoint_data is not None:
+                connection.execute(
+                    "INSERT OR REPLACE INTO sqlar(name, mode, mtime, sz, data) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        learned_checkpoint_member_name(genome_number),
+                        _SQLAR_FILE_MODE,
+                        int(time.time()),
+                        len(checkpoint_data),
+                        _encode_member(checkpoint_data),
+                    ),
+                )
             connection.execute(
                 f"INSERT OR REPLACE INTO genomes({_SUMMARY_COLUMNS}) VALUES ({', '.join('?' * len(summary))})",
                 summary,
@@ -2376,6 +2440,48 @@ class GenomeArchive:
         if row is None:
             raise KeyError(f"{self.path} holds no genome {genome_number}.")
         return json.loads(_decode_member(row[0], row[1]))
+
+    def get_learned_checkpoint(self, genome_number: int) -> dict[str, Any]:
+        """Reads the trained phenotype stored for a Baldwinian genome.
+
+        Args:
+            genome_number: The genome whose learned checkpoint to read.
+
+        Returns:
+            The serialized trained genome.
+
+        Raises:
+            KeyError: If this genome has no learned checkpoint. Lamarckian
+                genomes do not have one; their archived JSON is already the
+                trained state.
+        """
+
+        row = self.connection.execute(
+            "SELECT sz, data FROM sqlar WHERE name = ?",
+            (learned_checkpoint_member_name(int(genome_number)),),
+        ).fetchone()
+        if row is None:
+            raise KeyError(
+                f"{self.path} holds no learned checkpoint for genome {genome_number}."
+            )
+        return json.loads(_decode_member(row[0], row[1]))
+
+    def has_learned_checkpoint(self, genome_number: int) -> bool:
+        """Reports whether a Baldwinian learned checkpoint was stored.
+
+        Args:
+            genome_number: The genome to look up.
+
+        Returns:
+            True when ``learned/genome_<n>.json`` is in the archive. Lamarckian
+            genomes do not have one.
+        """
+
+        row = self.connection.execute(
+            "SELECT 1 FROM sqlar WHERE name = ?",
+            (learned_checkpoint_member_name(int(genome_number)),),
+        ).fetchone()
+        return row is not None
 
     def iter_genome_dicts(self) -> Iterator[tuple[int, dict[str, Any]]]:
         """Iterates over every stored genome in genome-number order.

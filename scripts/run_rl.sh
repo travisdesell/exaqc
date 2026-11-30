@@ -84,6 +84,9 @@ LOG_EVERY=${LOG_EVERY:-1}
 #: Genomes the run evaluates.
 NUMBER_GENOMES=${NUMBER_GENOMES:-2000}
 
+#: What offspring inherit: lamarckian (trained weights) or baldwinian (birth weights).
+INHERITANCE_MODE=${INHERITANCE_MODE:-lamarckian}
+
 #: Base seed for every genome's evaluation episodes; set it empty (EVAL_SEED=)
 #: to draw one per genome instead.
 EVAL_SEED=${EVAL_SEED-50}
@@ -175,6 +178,7 @@ require_whole_number EPISODES "$EPISODES"
 require_whole_number IMPROVEMENT_CUTOFF "$IMPROVEMENT_CUTOFF"
 require_positive LOG_EVERY "$LOG_EVERY"
 require_positive NUMBER_GENOMES "$NUMBER_GENOMES"
+require_choice INHERITANCE_MODE "$INHERITANCE_MODE" "lamarckian baldwinian"
 
 EVAL_SEED_ARGUMENTS=()
 if [ -n "$EVAL_SEED" ]; then
@@ -268,6 +272,7 @@ COMMAND=(
     --input_qubits "$INPUT_QUBITS"
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
+    --inheritance_mode "$INHERITANCE_MODE"
     --entropy_coef 0.015
     --episodes "$EPISODES"
     --eval_episodes 20

@@ -36,6 +36,7 @@ from src.utils.artifact_viewer.server import (
     assign_groups,
     compare_gates,
     find_archives,
+    genome_dict_for_render,
     insertion_rates_latex,
 )
 from src.utils.genome_archive import ARCHIVE_FILENAME, GenomeArchive
@@ -132,6 +133,7 @@ def build_run(
     islands: list[int | None] | None = None,
     species: list[int | None] | None = None,
     run_info: dict[str, Any] | None = None,
+    learned_checkpoints: dict[int, dict[str, Any]] | None = None,
 ) -> str:
     """Writes a run directory holding an archive, and its search progress.
 
@@ -146,6 +148,8 @@ def build_run(
             for a run that used speciation.
         run_info: Further ``run_info`` values to record, such as an island
             topology or speciation config.
+        learned_checkpoints: Trained phenotypes keyed by genome number, stored
+            beside the heritable genome.
 
     Returns:
         The run directory, as a string.
@@ -163,7 +167,11 @@ def build_run(
             island = islands[insertion - 1] if islands else None
             species_id = species[insertion - 1] if species else None
             archive.add_genome(
-                genome, insertion=insertion, island=island, species=species_id
+                genome,
+                insertion=insertion,
+                island=island,
+                species=species_id,
+                learned_checkpoint=(learned_checkpoints or {}).get(genome.genome_number),
             )
 
         if history:
@@ -888,6 +896,63 @@ def test_genome_detail_json_and_commands(viewer_url: str) -> None:
     assert json.loads(body) == detail["genome"]
 
     assert get(f"{viewer_url}/api/runs/0/genomes/99")[0] == 404
+
+
+def test_a_baldwinian_archive_serves_the_learned_checkpoint(tmp_path) -> None:
+    """The run page, genome detail and diagram source keep birth and learned weights apart.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    birth = FakeGenome(
+        1, 0.4, 0.7, [0], ["add_gate"], gates=[gate(1, theta=0.1)], task_target="mnist"
+    )
+    birth.serialized["metadata"]["inheritance_mode"] = "baldwinian"
+    learned = json.loads(json.dumps(birth.serialized))
+    learned["gates"] = [gate(1, theta=0.9)]
+    learned["metadata"]["checkpoint_role"] = "learned"
+    build_run(
+        tmp_path / "baldwin",
+        [birth],
+        history=False,
+        run_info={
+            "inheritance": {
+                "mode": "baldwinian",
+                "species_distance": "retained_genome",
+            }
+        },
+        learned_checkpoints={1: learned},
+    )
+    registry = RunRegistry(run_directories=[str(tmp_path / "baldwin")])
+
+    with serving(registry) as url:
+        payload = get_json(f"{url}/api/runs/0")
+        assert payload["inheritance"] == {
+            "mode": "baldwinian",
+            "species_distance": "retained_genome",
+        }
+        detail = get_json(f"{url}/api/runs/0/genomes/1")
+        assert detail["inheritance_mode"] == "baldwinian"
+        assert detail["has_learned_checkpoint"] is True
+        assert detail["genome"]["gates"][0]["parameters"]["theta"] == 0.1
+        assert "--learned_checkpoint" not in detail["commands"]["refine_genome"]
+        assert "--learned_checkpoint" in detail["commands"]["refine_learned_checkpoint"]
+        assert "--learned_checkpoint" in detail["commands"]["evaluate"]
+
+        status, headers, body = get(f"{url}/api/runs/0/genomes/1.learned.json")
+        assert status == 200
+        assert "genome_1.learned.json" in headers["content-disposition"]
+        assert json.loads(body)["gates"][0]["parameters"]["theta"] == 0.9
+
+        status, _, app_js = get(f"{url}/static/app.js")
+        assert status == 200
+        assert b"Download learned checkpoint" in app_js
+        assert b"distance from the retained genome" in app_js
+
+    with GenomeArchive.open_readonly(str(tmp_path / "baldwin")) as reader:
+        drawn = genome_dict_for_render(reader, 1)
+    assert drawn["gates"][0]["parameters"]["theta"] == 0.9
 
 
 def test_images_are_rendered_once_and_missing_ones_are_404(viewer_url: str) -> None:

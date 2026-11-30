@@ -11,6 +11,11 @@ from mpi4py.MPI import Intracomm
 
 from src.circuits.circuit import CircuitGenome
 from src.evolution.exaqc import EXAQC
+from src.evolution.learning_inheritance import (
+    LAMARCKIAN,
+    pack_worker_response,
+    unpack_worker_response,
+)
 from src.evolution.objective import Objective, evaluate_genome
 from src.utils.phase_timer import PhaseTimer
 
@@ -208,17 +213,22 @@ def insert_response(exaqc: EXAQC, data: dict[str, Any], timer: PhaseTimer) -> No
 
     Args:
         exaqc: The search to insert into.
-        data: The serialized genome the worker sent back.
+        data: The serialized genome the worker sent back, or a Baldwinian
+            payload with the heritable genome and its learned checkpoint.
         timer: The master loop's timer.
 
     Returns:
         None. Inserts the genome into ``exaqc``.
+
+    Raises:
+        ValueError: If a Baldwinian payload is missing the genome or the
+            learned checkpoint.
     """
 
     with timer.time("deserialize"):
-        genome = CircuitGenome.from_dict(data)
+        genome, learned_checkpoint = unpack_worker_response(data)
     with timer.time("insert"):
-        exaqc.insert_genome(genome)
+        exaqc.insert_genome(genome, learned_checkpoint=learned_checkpoint)
 
 
 def master(
@@ -317,6 +327,7 @@ def worker(
     comm: Intracomm,
     rank: int,
     objective: Objective,
+    inheritance_mode: str = LAMARCKIAN,
 ) -> None:
     """
     This is a worker process which will repeatedly request new genomes
@@ -332,6 +343,8 @@ def worker(
         comm: is the MPI COMM WORLD
         rank: is the rank of the master process (should be 0)
         objective: is the objective function used to evaluate genomes
+        inheritance_mode: ``lamarckian`` (the default) or ``baldwinian``. The
+            latter returns birth parameters plus a separate learned checkpoint.
 
     Returns:
         None. Returns once the master signals that the search is over.
@@ -365,7 +378,9 @@ def worker(
         genome = CircuitGenome.from_dict(data)
 
         # records how long the evaluation took and which rank and host ran it
-        evaluate_genome(objective, genome, rank=rank)
+        learned_checkpoint = evaluate_genome(
+            objective, genome, rank=rank, inheritance_mode=inheritance_mode
+        )
 
         # written after evaluation, so an objective replacing the metadata
         # cannot lose it
@@ -374,7 +389,11 @@ def worker(
         evaluating_seconds += float(timing.get("evaluation_seconds", 0.0))
         evaluated += 1
 
-        comm.send(genome.to_dict(), dest=0, tag=tag_ids["genome_response"])
+        comm.send(
+            pack_worker_response(genome, learned_checkpoint),
+            dest=0,
+            tag=tag_ids["genome_response"],
+        )
 
     wall = time.perf_counter() - started
     logger.info(
@@ -396,6 +415,7 @@ def run_evolution(
     build_exaqc: Callable[[], EXAQC],
     run_for: int,
     timing_report_every: int = 1000,
+    inheritance_mode: str = LAMARCKIAN,
 ) -> None:
     """Runs an EXAQC search serially or across MPI ranks, as available.
 
@@ -432,6 +452,9 @@ def run_evolution(
         timing_report_every: How many insertions each of the MPI master's
             periodic timing reports covers (0 keeps only its final report).
             Unused by a serial run, which has no workers to wait on it.
+        inheritance_mode: Passed to workers. The serial run and the master take
+            the mode from the :class:`~src.evolution.exaqc.EXAQC` that
+            ``build_exaqc`` returns, which must be this same mode.
 
     Returns:
         None. Runs the search to completion on this rank; the serial run and the
@@ -448,7 +471,12 @@ def run_evolution(
 
     if size > 1 and rank != 0:
         # worker rank: only the objective is needed to evaluate genomes
-        worker(comm=comm, rank=rank, objective=objective)
+        worker(
+            comm=comm,
+            rank=rank,
+            objective=objective,
+            inheritance_mode=inheritance_mode,
+        )
         return
 
     # serial run or MPI master: build the search machinery here (and only here)

@@ -317,7 +317,8 @@ def restart_arguments(
 
     The archive is authoritative, so the search continues exactly as configured;
     only :data:`OVERRIDABLE_ARGUMENTS` are taken from this invocation, and any
-    argument new since the run started keeps the value given here.
+    argument new since the run started keeps the value given here. An archive
+    with no ``inheritance_mode`` is continued as ``lamarckian``.
 
     Args:
         state: The stopped run's state.
@@ -329,6 +330,11 @@ def restart_arguments(
     """
 
     values = dict(state.arguments)
+    # Archives written before inheritance modes existed are Lamarckian. Do not
+    # let a new invocation's flag replace that, the way a genuinely new
+    # argument would: changing mode is a different experiment.
+    if "inheritance_mode" not in values:
+        values["inheritance_mode"] = "lamarckian"
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:
@@ -354,13 +360,18 @@ def differing_arguments(
     """
 
     given = vars(args)
-    return {
+    differences = {
         name: (recorded, given[name])
         for name, recorded in state.arguments.items()
         if name not in OVERRIDABLE_ARGUMENTS
         and name in given
         and given[name] != recorded
     }
+    if "inheritance_mode" in given and "inheritance_mode" not in state.arguments:
+        given_mode = given["inheritance_mode"]
+        if given_mode != "lamarckian":
+            differences["inheritance_mode"] = ("lamarckian", given_mode)
+    return differences
 
 
 def restored_strategy(
