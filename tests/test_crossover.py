@@ -26,7 +26,7 @@ import pytest
 
 from src.circuits.circuit import CircuitGenome
 from src.circuits.decoder import ClippedDecoder, initialize_decoder
-from src.circuits.encoder import IdentityEncoder, initialize_encoder
+from src.circuits.encoder import CNNEncoder, IdentityEncoder, initialize_encoder
 from src.circuits.registers import expand_registers
 from src.evolution.crossover import crossover_encoder_decoder, torch_simplex_crossover
 
@@ -282,3 +282,81 @@ def test_crossover_encoder_decoder_copies_non_trainable_coders() -> None:
     # so the child coders come from the primary parent, not the others.
     assert child_encoder is parents[0].encoder
     assert child_decoder is parents[0].decoder
+
+
+def _cnn_encoder(input_scale: float) -> CNNEncoder:
+    """A small batch-normalized CNN encoder whose running statistics reflect its data.
+
+    Args:
+        input_scale: Standard deviation of the random images it is shown, so
+            encoders built with different scales hold different BatchNorm
+            running variances.
+
+    Returns:
+        The encoder, in evaluation mode, after a few training-mode passes.
+    """
+
+    encoder = CNNEncoder(
+        n_inputs=8 * 8,
+        n_outputs=4,
+        input_channels=1,
+        input_height=8,
+        input_width=8,
+        conv_blocks=[
+            {
+                "out_channels": 4,
+                "kernel_size": 3,
+                "padding": 1,
+                "batch_norm": True,
+                "activation": "relu",
+            }
+        ],
+        adaptive_pool_size=(2, 2),
+    )
+    encoder.train()
+    with torch.no_grad():
+        for _ in range(20):
+            encoder(torch.randn(16, 1, 8, 8) * input_scale)
+    encoder.eval()
+    return encoder
+
+
+def test_simplex_crossover_keeps_batchnorm_statistics_valid() -> None:
+    """Running statistics come from the primary, so even ``r = -2`` stays finite.
+
+    Extrapolating BatchNorm's ``running_var`` away from a parent with a larger
+    variance made it negative, and every evaluation of the child returned NaN.
+    Parameters are still blended by the simplex formula.
+    """
+
+    torch.manual_seed(0)
+    primary = _cnn_encoder(input_scale=0.5)
+    other = _cnn_encoder(input_scale=3.0)
+    primary_state = _snapshot(primary)
+    other_state = _snapshot(other)
+    parameter_names = {name for name, _ in primary.named_parameters()}
+    buffer_names = set(primary_state) - parameter_names
+
+    # the case that used to break: the other parent's variance is larger, so
+    # the old extrapolation primary + r * (other - primary) went negative
+    variance = next(name for name in buffer_names if name.endswith("running_var"))
+    assert (other_state[variance] > primary_state[variance]).all()
+    assert (
+        primary_state[variance]
+        - 2.0 * (other_state[variance] - primary_state[variance])
+        < 0
+    ).any()
+
+    child = torch_simplex_crossover([primary, other], r=-2.0)
+    child_state = child.state_dict()
+
+    for name in buffer_names:
+        assert torch.equal(child_state[name], primary_state[name]), name
+    for name in parameter_names:
+        expected = primary_state[name] - 2.0 * (other_state[name] - primary_state[name])
+        assert torch.allclose(child_state[name], expected, atol=1e-6), name
+
+    child.eval()
+    with torch.no_grad():
+        output = child(torch.randn(8, 1, 8, 8))
+    assert torch.isfinite(output).all()

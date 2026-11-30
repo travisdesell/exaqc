@@ -12,31 +12,48 @@ from src.circuits.gate import Gate
 def torch_simplex_crossover(
     modules: list[torch.nn.Module], r: float
 ) -> torch.nn.Module:
-    """
-    Perform simplex crossover on a list of
+    """Recombines the weights of encoder or decoder modules by a simplex line search.
+
+    Each learned parameter of the child is set to
+    ``primary + r * (mean_of_others - primary)``, so a negative ``r`` steps
+    past the first (fitter) parent, away from the others. Only parameters are
+    recombined this way. Buffers -- running statistics such as BatchNorm's
+    ``running_mean`` / ``running_var`` and counters such as
+    ``num_batches_tracked`` -- are copied from the first parent: they are not
+    learned, and extrapolating them can make a variance negative, which turns
+    every BatchNorm output into NaN.
+
     Args:
-        modules: is the list of torch.nn.Modules from the encoders or decoders of the
-            crossover parents
-        r: is the randomized line search value to use from the crossover operation
+        modules: The encoders or decoders of the crossover parents, the first
+            being the fitter (primary) parent.
+        r: The randomized line-search value of the crossover operation.
+
+    Returns:
+        A copy of the first module with its parameters recombined and its
+        buffers taken from the first module.
     """
 
     primary = modules[0]
     others = modules[1:]
 
     child = primary.copy()
+    parameter_names = {name for name, _ in child.named_parameters()}
 
     with torch.no_grad():
         child_state_dict = child.state_dict()
+        primary_state_dict = primary.state_dict()
+        other_state_dicts = [other.state_dict() for other in others]
         for name in child_state_dict.keys():
-            primary_tensor = primary.state_dict()[name]
+            primary_tensor = primary_state_dict[name]
 
-            other_tensors = [other.state_dict()[name] for other in others]
-
-            if torch.is_floating_point(primary_tensor) or torch.is_complex(
-                primary_tensor
+            if name in parameter_names and (
+                torch.is_floating_point(primary_tensor)
+                or torch.is_complex(primary_tensor)
             ):
                 # get the element wise mean of the other tensors
-                tensor_mean = torch.stack(other_tensors).mean(dim=0)
+                tensor_mean = torch.stack(
+                    [other_state_dict[name] for other_state_dict in other_state_dicts]
+                ).mean(dim=0)
 
                 # copy_ into the child's parameter tensor in place. Assigning
                 # child_state_dict[name] = ... would only rebind the local dict
@@ -46,11 +63,9 @@ def torch_simplex_crossover(
                 )
 
             else:
-                # Integer and Boolean buffers, such as BatchNorm's
-                # num_batches_tracked, cannot be averaged.
+                # Buffers (running statistics, counters) come from the fitter
+                # parent unchanged.
                 child_state_dict[name].copy_(primary_tensor.clone())
-
-        # child.load_state_dict(child_state_dict)
 
     return child
 
