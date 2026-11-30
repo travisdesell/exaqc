@@ -303,8 +303,20 @@ def test_inserted_genomes_are_archived_in_insertion_order() -> None:
         search.insert_genome(genome)
 
     assert archive.add_genome.call_args_list == [
-        call(genomes[0], insertion=1, island=None, species=None),
-        call(genomes[1], insertion=2, island=None, species=None),
+        call(
+            genomes[0],
+            insertion=1,
+            island=None,
+            species=None,
+            learned_checkpoint=None,
+        ),
+        call(
+            genomes[1],
+            insertion=2,
+            island=None,
+            species=None,
+            learned_checkpoint=None,
+        ),
     ]
     assert [
         recorded.kwargs["step"] for recorded in archive.record_population.call_args_list
