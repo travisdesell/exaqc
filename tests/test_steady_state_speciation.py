@@ -121,12 +121,12 @@ class MockGenome:
 def compatible(
     genome_number: int, loss: float, mask: int, target_metric: float | None = None
 ) -> MockGenome:
-    """Returns a near-neighbor genome that can share a species under threshold 0.6.
+    """Returns a near-neighbor genome that can share a species under threshold 0.5.
 
     Enabled innovations are ``{1, 2, 3, 100 + mask}``. Different ``mask`` values
-    are not enabled-gate duplicates. Pairwise structural distance under the
-    length-normalized term is ``|△| / max(|I|) = 2/4 = 0.5``, so they join
-    when ``species_threshold >= 0.5`` (including the production default 0.6).
+    are not enabled-gate duplicates. Pairwise Jaccard distance is
+    ``|△| / |union| = 2/5 = 0.4``, so they join when
+    ``species_threshold >= 0.4`` (including the production default 0.5).
 
     Args:
         genome_number: Unique identity.
@@ -179,19 +179,17 @@ def compare(left: MockGenome, right: MockGenome) -> int:
 
 def make_pop(
     max_population_size: int = 10,
-    species_threshold: float = 0.6,
+    species_threshold: float = 0.5,
     inter_species_parent_rate: float = 0.0,
     rng_seed: int = 0,
     **kwargs: object,
 ) -> SteadyStateSpeciation:
     """Builds a speciation strategy for unit tests.
 
-    The default threshold matches production (``0.6``). Under the
-    length-normalized structural term ``|I_a △ I_b| / max(1, |I_a|, |I_b|)``,
-    that value is a fractional mismatch rate in ``[0, 2]``. Fully disjoint
-    equal-size histories score ``2``, so they do not join at ``0.6``. The old
-    unnormalized ``sqrt(|△|)`` fixture threshold of ``2.0`` is no longer used:
-    with non-strict ``<=`` it would admit every structural pair.
+    The default threshold matches production (``0.5``). Under Jaccard
+    ``|I_a △ I_b| / |I_a ∪ I_b|`` the structural term lies in ``[0, 1]``.
+    Fully disjoint equal-size histories score ``1``, so they do not join at
+    ``0.5``. The previous ``|△| / max(|I|)`` default of ``0.6`` is not used.
 
     Args:
         max_population_size: Global capacity.
@@ -264,14 +262,14 @@ def test_same_enabled_gates_are_duplicates_despite_disabled_history() -> None:
 def test_assignment_joins_at_exact_threshold() -> None:
     """A genome whose distance equals the threshold joins (non-strict)."""
 
-    # {1,2} vs {1,2,3}: one unmatched innovation, d_s = 1/3.
+    # {1,2} vs {1,2,3}: one unmatched innovation, Jaccard d_s = 1/3.
     pop = make_pop(species_threshold=1.0 / 3.0)
     pop.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop.insert_genome(MockGenome(2, [1, 2, 3], 0.3))
     assert len(pop.species_list) == 1
 
-    # {1,2} vs {1,3}: two unmatched innovations, d_s = 2/2 = 1.
-    pop2 = make_pop(species_threshold=1.0)
+    # {1,2} vs {1,3}: two unmatched innovations, Jaccard d_s = 2/3.
+    pop2 = make_pop(species_threshold=2.0 / 3.0)
     pop2.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop2.insert_genome(MockGenome(2, [1, 3], 0.3))
     assert len(pop2.species_list) == 1
@@ -281,12 +279,12 @@ def test_assignment_is_cyclic_not_shuffled() -> None:
     """Equal-threshold ties prefer species in cyclic order from the cursor."""
 
     # Build two species under a tight threshold, then raise it so a new genome
-    # is compatible with both (δ = 1.5 ≤ 1.5) and must join the first examined.
+    # is compatible with both (Jaccard δ = 1 ≤ 1) and must join the first examined.
     pop = make_pop(species_threshold=0.5, rng_seed=0)
     pop.insert_genome(MockGenome(1, [1], 0.5))
     pop.insert_genome(MockGenome(2, [10], 0.5))
     assert len(pop.species_list) == 2
-    pop.species_threshold = 1.5
+    pop.species_threshold = 1.0
     pop.assignment_species = 0
     child = MockGenome(3, [100, 200], 0.4)
     pop.insert_genome(child)
@@ -569,7 +567,7 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
 def test_round_robin_cursor_and_species_deletion() -> None:
     """The breeding cursor rotates and is repaired when species disappear."""
 
-    # Default 0.6 keeps these three histories in separate species.
+    # Default 0.5 keeps these three histories in separate species.
     pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
     pop.insert_genome(compatible(1, 0.1, 0))
     pop.insert_genome(distant(2, 0.2, (10, 20)))
@@ -662,7 +660,7 @@ def test_constructor_and_parser_bounds() -> None:
     parser = argparse.ArgumentParser()
     SteadyStateSpeciation.initialize_parser(parser)
     args = parser.parse_args([])
-    assert args.species_threshold == 0.6
+    assert args.species_threshold == 0.5
     assert args.inter_species_parent_rate == 0.1
     assert args.c_s == 1.0
     assert args.c_q == 1.0

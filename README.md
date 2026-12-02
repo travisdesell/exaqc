@@ -172,7 +172,7 @@ scripts of their own (see
 | `N_ISLANDS` / `MAX_ISLAND_SIZE` | `25` / `5` | `--n_islands` / `--max_island_size` (`islands` only; `--islands_to_extinct` is fixed at 1) |
 | `TOPOLOGY` | `2d_mesh 5 5` | `--topology` and its arguments, as one quoted value (`islands` only) |
 | `MAX_POPULATION_SIZE` | `30` | `--max_population_size` (`steady_state` and `steady_state_speciation`) |
-| `SPECIES_THRESHOLD` | `0.6` | `--species_threshold` (`steady_state_speciation` only; must be `> 0`) |
+| `SPECIES_THRESHOLD` | `0.5` | `--species_threshold` (`steady_state_speciation` only; must be `> 0`) |
 | `C_S` / `C_Q` / `C_C` | `1.0` / `1.0` / `1.0` | `--c_s` / `--c_q` / `--c_c` (`steady_state_speciation` only; each `>= 0`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (`steady_state_speciation` only; in `[0, 1]`) |
 | `INHERITANCE_MODE` | `lamarckian` | `--inheritance_mode`: `lamarckian` or `baldwinian` |
@@ -323,7 +323,7 @@ arguments:
 ```
 python3 -m src.examples.classification <options...> steady_state --max_population_size 30
 python3 -m src.examples.classification <options...> islands --n_islands 10 --max_island_size 10 --topology ring
-python3 -m src.examples.classification <options...> steady_state_speciation --max_population_size 30 --species_threshold 0.6
+python3 -m src.examples.classification <options...> steady_state_speciation --max_population_size 30 --species_threshold 0.5
 ```
 
 ### [`steady_state`](./src/evolution/steady_state_population.py)
@@ -377,13 +377,17 @@ Multi-word values take their arguments as separate tokens — for example
 
 A single population with global capacity, partitioned into **species** by the
 compatibility distance on an offspring and a species representative. That
-distance is `c_s * d_s + c_q * d_q + c_c * d_c`: `d_s` is the length-normalized
-count of **enabled** gate innovations present in exactly one genome
-(`|I_a △ I_b| / max(1, |I_a|, |I_b|)`),
-`d_q` is the Euclidean length of the shortest `2π` angle differences on
-enabled gates both genomes carry, and `d_c` is the Euclidean distance between
-trainable encoder and decoder parameters (weights and biases). Disabled gates
-do not enter. A task with no trainable classical component has `d_c = 0`.
+distance is `c_s * d_s + c_q * d_q + c_c * d_c`: `d_s` is the Jaccard distance
+of **enabled** gate innovation sets
+(`|I_a △ I_b| / |I_a ∪ I_b|`, and `0` when both sets are empty), so it lies in
+`[0, 1]`. `d_q` is the Euclidean length of the shortest `2π` angle differences
+over the union of parameterized enabled gates, comparing a missing side to
+zero. `d_c` is the Euclidean distance between trainable encoder and decoder
+parameters (weights and biases). Disabled gates do not enter. A task with no
+trainable classical component has `d_c = 0`. Jaccard is softer than the
+previous `|△| / max(|I|)` term (which reached `2`); the default threshold was
+recalibrated from `0.6` to `0.5` (the equal-size structure-only map of `0.6`
+is about `0.462`).
 A new genome joins the first compatible species (`distance ≤ --species_threshold`)
 or starts its own. Before that distance is consulted, speciation applies the
 same duplicate rule as steady state and islands: two genomes with the same
@@ -410,7 +414,7 @@ wrapper that also exercises this strategy alongside the others is
 | Argument | Default | Description |
 |---|---|---|
 | `--max_population_size` | `30` | Genomes retained across all species |
-| `--species_threshold` | `0.6` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
+| `--species_threshold` | `0.5` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
 | `--c_s` | `1.0` | Coefficient on the structural distance |
 | `--c_q` | `1.0` | Coefficient on the quantum angular distance |
 | `--c_c` | `1.0` | Coefficient on the classical encoder and decoder distance |

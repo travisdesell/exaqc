@@ -79,17 +79,27 @@ class _Genome:
         return self.names
 
 
-def test_structural_distance_is_normalized_symmetric_difference() -> None:
-    """Unmatched enabled innovations are a fraction of the larger history."""
+def test_structural_distance_is_jaccard() -> None:
+    """Unmatched enabled innovations are a fraction of the union."""
 
     assert structural_distance([], []) == 0.0
     assert structural_distance([1, 2, 2], [2, 1]) == 0.0
-    # one unmatched, larger history size 3 → 1/3
+    # add one gate: size 9 contained in size 10 → 1/10
+    nine = list(range(1, 10))
+    ten = list(range(1, 11))
+    assert structural_distance(nine, ten) == pytest.approx(1.0 / 10.0)
+    # replace one gate in a 10-gate circuit → 2/11
+    replaced = list(range(1, 10)) + [11]
+    assert structural_distance(ten, replaced) == pytest.approx(2.0 / 11.0)
+    # replace three gates in a 10-gate circuit → 6/13
+    replaced_three = list(range(1, 8)) + [11, 12, 13]
+    assert structural_distance(ten, replaced_three) == pytest.approx(6.0 / 13.0)
+    # fully disjoint equal size → 1
+    assert structural_distance(
+        list(range(1, 11)), list(range(11, 21))
+    ) == pytest.approx(1.0)
+    # one unmatched on a size-2 vs size-3 pair → 1/3
     assert structural_distance([1, 2, 5], [1, 2]) == pytest.approx(1.0 / 3.0)
-    # fully disjoint equal size → 4/2 = 2
-    assert structural_distance([1, 2], [3, 4]) == pytest.approx(2.0)
-    # one unmatched on a size-1 vs size-2 pair → 1/2
-    assert structural_distance([1], [1, 2]) == pytest.approx(0.5)
 
 
 def test_angular_difference_wraps_on_a_two_pi_circle() -> None:
@@ -101,14 +111,17 @@ def test_angular_difference_wraps_on_a_two_pi_circle() -> None:
     assert angular_difference(0.0, -0.1) == pytest.approx(0.1)
 
 
-def test_quantum_distance_ignores_unmatched_and_parameter_free_gates() -> None:
-    """Only matching gates with angles enter the quantum term."""
+def test_quantum_distance_zero_fills_unmatched_angles() -> None:
+    """A parameterized gate on only one genome is compared to zero."""
 
     left = {1: [0.0], 2: [], 3: [1.0]}
     right = {1: [math.pi], 2: [], 4: [0.5]}
-    assert quantum_parameter_distance(left, right) == pytest.approx(math.pi)
-    assert quantum_parameter_distance({}, {1: [0.2]}) == 0.0
+    # match 1 → π; innovation 3 vs 0 → 1; innovation 4 vs 0 → 0.5; empty 2 → 0
+    expected = math.sqrt(math.pi**2 + 1.0**2 + 0.5**2)
+    assert quantum_parameter_distance(left, right) == pytest.approx(expected)
+    assert quantum_parameter_distance({}, {1: [0.2]}) == pytest.approx(0.2)
     assert quantum_parameter_distance({5: []}, {5: []}) == 0.0
+    assert quantum_parameter_distance({5: []}, {6: []}) == 0.0
 
 
 def test_quantum_distance_rejects_mismatched_parameters() -> None:
@@ -141,8 +154,8 @@ def test_compatibility_distance_sums_weighted_components() -> None:
 
     left = _Genome([1, 2], {1: [0.0]}, [0.0, 0.0])
     right = _Genome([1, 3], {1: [math.pi]}, [3.0, 0.0])
-    # d_s = |{2,3}| / 2 = 1, d_q = π, d_c = 3
-    expected = 2.0 * 1.0 + 0.5 * math.pi + 4.0 * 3.0
+    # d_s = |{2,3}| / |{1,2,3}| = 2/3, d_q = π, d_c = 3
+    expected = 2.0 * (2.0 / 3.0) + 0.5 * math.pi + 4.0 * 3.0
     distance = compatibility_distance(left, right, 2.0, 0.5, 4.0)
     assert distance == pytest.approx(expected)
     assert compatibility_distance(right, left, 2.0, 0.5, 4.0) == pytest.approx(distance)

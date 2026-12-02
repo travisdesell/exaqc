@@ -9,7 +9,7 @@
 # through environment variables (all optional; defaults below), for example:
 #
 #   TEACHER=bell_out INPUT_QUBITS=1 OUTPUT_QUBITS=2 bash scripts/run_teacher.sh
-#   POPULATION=steady_state_speciation SPECIES_THRESHOLD=0.6 bash scripts/run_teacher.sh
+#   POPULATION=steady_state_speciation SPECIES_THRESHOLD=0.5 bash scripts/run_teacher.sh
 #   N_PROCESSES=8 EPOCHS=10 bash scripts/run_teacher.sh
 #   TAG=run2 bash scripts/run_teacher.sh
 #
@@ -58,7 +58,7 @@ TOPOLOGY=${TOPOLOGY:-2d_mesh 5 5}
 MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
 
 #: Compatibility-distance join threshold (POPULATION=steady_state_speciation).
-SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-0.6}
+SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-0.5}
 
 #: Compatibility-distance coefficients (POPULATION=steady_state_speciation).
 C_S=${C_S:-1.0}
@@ -231,7 +231,7 @@ elif [ "$POPULATION" = steady_state_speciation ]; then
         --c_c "$C_C"
         --inter_species_parent_rate "$INTER_SPECIES_PARENT_RATE"
     )
-    # e.g. ./exaqc_runs/half_adder_speciation_p30_t0.6
+    # e.g. ./exaqc_runs/half_adder_speciation_p30_t0.5
     DEFAULT_OUT_DIR=${BASE_DIR%/}/${TEACHER}_speciation_p${MAX_POPULATION_SIZE}_t${SPECIES_THRESHOLD}
 else
     require_positive MAX_POPULATION_SIZE "$MAX_POPULATION_SIZE"

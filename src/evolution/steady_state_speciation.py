@@ -80,10 +80,11 @@ class SteadyStateSpeciation(PopulationStrategy):
         parser.add_argument(
             "--species_threshold",
             type=float,
-            default=0.6,
+            default=0.5,
             help=(
                 "Join a species iff the compatibility distance is at most this "
-                "threshold (must be > 0)."
+                "threshold (must be > 0). Default 0.5 matches Jaccard d_s in "
+                "[0, 1]; the previous 0.6 was for |symdiff|/max(|I|)."
             ),
         )
         parser.add_argument(
@@ -96,7 +97,10 @@ class SteadyStateSpeciation(PopulationStrategy):
             "--c_q",
             type=float,
             default=1.0,
-            help="Coefficient on the quantum angular distance of matching enabled gates.",
+            help=(
+                "Coefficient on the quantum angular distance over the union of "
+                "parameterized enabled gates (a missing side is compared to zero)."
+            ),
         )
         parser.add_argument(
             "--c_c",
@@ -115,7 +119,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         self,
         max_population_size: int,
         compare: Callable[[CircuitGenome, CircuitGenome], int],
-        species_threshold: float = 0.6,
+        species_threshold: float = 0.5,
         c_s: float = 1.0,
         c_q: float = 1.0,
         c_c: float = 1.0,
