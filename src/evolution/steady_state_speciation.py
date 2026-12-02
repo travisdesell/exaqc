@@ -3,10 +3,12 @@
 Species membership is decided at insertion by the three-component compatibility
 distance (join iff that distance is at most the threshold). The distance sums
 weighted structural, quantum-angle, and classical encoder/decoder terms.
-Disabled gates are ignored. Species are examined in cyclic order from a
-rotating assignment cursor. Parents are drawn round-robin within species, with
-a small inter-species rate. Capacity is global. This strategy does not
-subclass or modify islands.
+Disabled gates are ignored. Duplicate identity matches steady state and
+islands: two genomes with the same enabled innovation IDs compete for one
+slot (better fitness wins) before the distance is consulted. Species are
+examined in cyclic order from a rotating assignment cursor. Parents are drawn
+round-robin within species, with a small inter-species rate. Capacity is
+global. This strategy does not subclass or modify islands.
 """
 
 from __future__ import annotations
@@ -347,11 +349,13 @@ class SteadyStateSpeciation(PopulationStrategy):
     def insert_genome(self, genome: CircuitGenome, **kwargs: object) -> bool:
         """Assigns ``genome`` to a species and enforces global capacity.
 
-        A genome whose historical signature matches one already held replaces
-        it only if its fitness is better; otherwise it is discarded. An
-        inserted genome that falls past capacity is discarded straight away.
-        Every evaluated genome is recorded (``True``), discarded ones included,
-        matching the steady-state contract.
+        A genome whose enabled innovation IDs match one already held
+        (:meth:`~src.circuits.circuit.CircuitGenome.has_same_gates`) replaces
+        it only if its fitness is better; otherwise it is discarded. That is
+        the same duplicate rule as steady state and islands. An inserted genome
+        that falls past capacity is discarded straight away. Every evaluated
+        genome is recorded (``True``), discarded ones included, matching the
+        steady-state contract.
 
         ``current_genome_number`` in ``kwargs`` is accepted and ignored.
 
@@ -365,11 +369,11 @@ class SteadyStateSpeciation(PopulationStrategy):
         """
 
         self.insertions += 1
-        existing = self._genome_with_signature(genome.get_historical_gate_signature())
+        existing = self._genome_with_same_enabled_gates(genome)
         if existing is not None:
             if self.compare(existing, genome) > 0:
                 species = self._replace_duplicate(existing, genome)
-                self._finish(genome, True, "duplicate_replaced", 0.0, species)
+                self._finish(genome, True, "duplicate_replaced", None, species)
                 return True
             mark_discarded(genome, "duplicate_of_better", existing.genome_number)
             self._finish(genome, False, "discarded", None, None)
@@ -485,21 +489,22 @@ class SteadyStateSpeciation(PopulationStrategy):
                     species.recompute_latest()
                 return
 
-    def _genome_with_signature(
-        self, signature: frozenset[tuple[int, bool]]
+    def _genome_with_same_enabled_gates(
+        self, genome: CircuitGenome
     ) -> CircuitGenome | None:
-        """Finds a retained genome with the given historical signature.
+        """Finds a retained genome with the same enabled innovation IDs.
 
         Args:
-            signature: ``(innovation, enabled)`` pairs.
+            genome: Candidate whose enabled gates are compared with
+                :meth:`~src.circuits.circuit.CircuitGenome.has_same_gates`.
 
         Returns:
             The first matching retained genome, or ``None``.
         """
 
-        for genome in self._all_genomes():
-            if genome.get_historical_gate_signature() == signature:
-                return genome
+        for held in self._all_genomes():
+            if held.has_same_gates(genome):
+                return held
         return None
 
     def _replace_duplicate(
@@ -509,7 +514,7 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         Args:
             existing: Worse duplicate already in the population.
-            genome: Better candidate with the same historical signature.
+            genome: Better candidate with the same enabled innovation IDs.
 
         Returns:
             The species that now holds ``genome``.
@@ -531,7 +536,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         permanent first-look advantage. Join uses a non-strict threshold.
 
         Args:
-            genome: Candidate that is not a historical duplicate.
+            genome: Candidate that is not an enabled-gate duplicate.
 
         Returns:
             The species, ``joined`` or ``created``, and the accepted distance
@@ -675,7 +680,10 @@ class SteadyStateSpeciation(PopulationStrategy):
             retained: Whether ``genome`` is in the population after this call.
             action: ``joined``, ``created``, ``duplicate_replaced``, or
                 ``discarded``.
-            distance: Accepted representative distance, or ``None``.
+            distance: Accepted representative distance when the genome was
+                scored for a join; ``None`` when it was not scored
+                (``duplicate_replaced``, ``created``, or ``discarded``). The
+                log prints ``na`` for ``None``.
             species: Species involved, if any.
 
         Returns:

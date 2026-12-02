@@ -377,15 +377,20 @@ Multi-word values take their arguments as separate tokens — for example
 
 A single population with global capacity, partitioned into **species** by the
 compatibility distance on an offspring and a species representative. That
-distance is `c_s * d_s + c_q * d_q + c_c * d_c`: `d_s` is the square root of
-the number of **enabled** gate innovations present in exactly one genome,
+distance is `c_s * d_s + c_q * d_q + c_c * d_c`: `d_s` is the length-normalized
+count of **enabled** gate innovations present in exactly one genome
+(`|I_a △ I_b| / max(1, |I_a|, |I_b|)`),
 `d_q` is the Euclidean length of the shortest `2π` angle differences on
 enabled gates both genomes carry, and `d_c` is the Euclidean distance between
 trainable encoder and decoder parameters (weights and biases). Disabled gates
 do not enter. A task with no trainable classical component has `d_c = 0`.
 A new genome joins the first compatible species (`distance ≤ --species_threshold`)
-or starts its own. The distance is taken from the parameters the population
-retained: learned weights under `lamarckian`, birth weights under `baldwinian`.
+or starts its own. Before that distance is consulted, speciation applies the
+same duplicate rule as steady state and islands: two genomes with the same
+**enabled** innovation IDs compete for one slot (better fitness replaces the
+resident; worse is discarded). Disabled genes do not affect that check. The
+distance is taken from the parameters the population retained: learned weights
+under `lamarckian`, birth weights under `baldwinian`.
 Parents are drawn round-robin within a species, with a
 small chance of inter-species crossover. Capacity is enforced globally (worst
 non-singleton members are preferred for eviction). Species membership is stored

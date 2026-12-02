@@ -1,7 +1,8 @@
 """Three-component speciation compatibility dissimilarity.
 
-``δ = c_s * d_s + c_q * d_q + c_c * d_c``. ``d_s`` is the Euclidean length of
-the unmatched enabled-gate innovations, ``d_q`` the Euclidean length of the
+``δ = c_s * d_s + c_q * d_q + c_c * d_c``. ``d_s`` is the length-normalized
+count of unmatched enabled-gate innovations,
+``|I_a △ I_b| / max(1, |I_a|, |I_b|)``, ``d_q`` the Euclidean length of the
 shortest ``2π`` angle differences on enabled gates both genomes carry, and
 ``d_c`` the Euclidean distance between trainable encoder and decoder
 parameters. Disabled gates do not enter. The sum is a compatibility
@@ -102,17 +103,25 @@ def angular_difference(theta_a: float, theta_b: float) -> float:
 
 
 def structural_distance(ids_a: Sequence[int], ids_b: Sequence[int]) -> float:
-    """Returns the structural distance between two enabled-innovation sets.
+    """Returns the length-normalized structural distance.
 
     Args:
         ids_a: Enabled-gate innovation IDs of the first genome.
         ids_b: Enabled-gate innovation IDs of the second genome.
 
     Returns:
-        ``sqrt(|I_a △ I_b|)``. Order and repeated IDs do not matter.
+        ``|I_a △ I_b| / max(1, |I_a|, |I_b|)``. Order and repeated IDs do
+        not matter. The normalizer is the larger enabled-history size (at
+        least 1), so one unmatched innovation is a smaller fraction on a
+        longer circuit than on a short one. With unit ``c_s`` the term lies
+        in ``[0, 2]``.
     """
 
-    return math.sqrt(len(set(ids_a) ^ set(ids_b)))
+    set_a = set(ids_a)
+    set_b = set(ids_b)
+    mismatch = len(set_a ^ set_b)
+    normalizer = max(1, len(set_a), len(set_b))
+    return mismatch / normalizer
 
 
 def quantum_parameter_distance(

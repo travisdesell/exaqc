@@ -433,8 +433,8 @@ class CircuitGenome:
         """Returns sorted unique innovation IDs of enabled gates.
 
         Speciation distance uses this set, so disabled gates are left out.
-        Duplicate identity still uses :meth:`get_historical_gate_signature`,
-        which keeps every record's enable bit.
+        Population duplicate identity uses :meth:`has_same_gates` (enabled
+        innovation IDs only), matching steady state, islands, and speciation.
 
         Returns:
             Sorted unique innovation numbers over enabled gates in ``self.gates``.
@@ -445,8 +445,9 @@ class CircuitGenome:
     def get_historical_gate_signature(self) -> frozenset[tuple[int, bool]]:
         """Returns ``(innovation_number, enabled)`` pairs for every gate record.
 
-        Used by speciation for duplicate identity. If the
-        same innovation appears enabled and disabled, both pairs are kept.
+        Kept for analysis of full gene history. Population strategies do not
+        use this for duplicate identity; they use :meth:`has_same_gates`. If
+        the same innovation appears enabled and disabled, both pairs are kept.
 
         Returns:
             A frozenset of innovation/enable pairs over ``self.gates``.

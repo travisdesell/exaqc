@@ -72,13 +72,28 @@ class MockGenome:
         )
 
     def get_historical_gate_signature(self) -> frozenset[tuple[int, bool]]:
-        """Returns historical duplicate identity.
+        """Returns full ``(innovation, enabled)`` pairs for analysis helpers.
 
         Returns:
             Pairs of innovation number and enabled flag.
         """
 
         return frozenset(zip(self.innovations, self.enabled))
+
+    def has_same_gates(self, other: "MockGenome") -> bool:
+        """Reports whether ``other`` has the same enabled innovation IDs.
+
+        Args:
+            other: Genome to compare against.
+
+        Returns:
+            True when both genomes' enabled innovation lists match.
+        """
+
+        return (
+            self.get_historical_gate_innovations()
+            == other.get_historical_gate_innovations()
+        )
 
     def enabled_gate_parameters(self) -> dict[int, list[float]]:
         """Returns quantum parameters for enabled gates.
@@ -106,27 +121,29 @@ class MockGenome:
 def compatible(
     genome_number: int, loss: float, mask: int, target_metric: float | None = None
 ) -> MockGenome:
-    """Returns a genome that joins species ``{1,2,3}`` with a unique signature.
+    """Returns a near-neighbor genome that can share a species under threshold 0.6.
 
-    Enabled innovations are always ``{1, 2, 3}``. ``mask`` only varies a
-    trailing disabled gene so signatures differ while the speciation
-    history stays the same.
+    Enabled innovations are ``{1, 2, 3, 100 + mask}``. Different ``mask`` values
+    are not enabled-gate duplicates. Pairwise structural distance under the
+    length-normalized term is ``|△| / max(|I|) = 2/4 = 0.5``, so they join
+    when ``species_threshold >= 0.5`` (including the production default 0.6).
 
     Args:
         genome_number: Unique identity.
         loss: Fitness loss.
-        mask: Distinguishes the extra disabled innovation (``100 + mask``).
+        mask: Distinguishes the extra enabled innovation (``100 + mask``).
         target_metric: Optional target metric.
 
     Returns:
-        A mock genome whose enabled history is ``{1, 2, 3}``.
+        A mock genome that can join other ``compatible`` genomes under the
+        default test threshold.
     """
 
     return MockGenome(
         genome_number,
         [1, 2, 3, 100 + mask],
         loss,
-        enabled=[True, True, True, False],
+        enabled=[True, True, True, True],
         target_metric=target_metric,
     )
 
@@ -168,6 +185,13 @@ def make_pop(
     **kwargs: object,
 ) -> SteadyStateSpeciation:
     """Builds a speciation strategy for unit tests.
+
+    The default threshold matches production (``0.6``). Under the
+    length-normalized structural term ``|I_a △ I_b| / max(1, |I_a|, |I_b|)``,
+    that value is a fractional mismatch rate in ``[0, 2]``. Fully disjoint
+    equal-size histories score ``2``, so they do not join at ``0.6``. The old
+    unnormalized ``sqrt(|△|)`` fixture threshold of ``2.0`` is no longer used:
+    with non-strict ``<=`` it would admit every structural pair.
 
     Args:
         max_population_size: Global capacity.
@@ -221,15 +245,17 @@ def test_assignment_joins_compatible_and_creates_otherwise() -> None:
     assert len(pop.species_list) == 2
 
 
-def test_disabled_gates_do_not_enter_distance() -> None:
-    """Genomes that differ only by disabled genes share a species."""
+def test_same_enabled_gates_are_duplicates_despite_disabled_history() -> None:
+    """Enabled-gate duplicates replace or discard before the distance runs."""
 
     pop = make_pop(species_threshold=0.01)
     first = MockGenome(1, [1, 2, 99], 0.4, enabled=[True, True, False])
-    second = MockGenome(2, [1, 2, 100], 0.3, enabled=[True, True, False])
+    better = MockGenome(2, [1, 2, 100], 0.3, enabled=[True, True, False])
     assert pop.insert_genome(first)
-    assert pop.insert_genome(second)
+    assert pop.insert_genome(better)
     assert len(pop.species_list) == 1
+    assert {genome.genome_number for genome in pop._all_genomes()} == {2}
+    assert better.metadata["species_id"] == first.metadata["species_id"]
     third = MockGenome(3, [1, 2, 100], 0.2, enabled=[True, True, True])
     assert pop.insert_genome(third)
     assert len(pop.species_list) == 2
@@ -238,14 +264,14 @@ def test_disabled_gates_do_not_enter_distance() -> None:
 def test_assignment_joins_at_exact_threshold() -> None:
     """A genome whose distance equals the threshold joins (non-strict)."""
 
-    # {1,2} vs {1,2,3}: one unmatched innovation, d_s = 1.
-    pop = make_pop(species_threshold=1.0)
+    # {1,2} vs {1,2,3}: one unmatched innovation, d_s = 1/3.
+    pop = make_pop(species_threshold=1.0 / 3.0)
     pop.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop.insert_genome(MockGenome(2, [1, 2, 3], 0.3))
     assert len(pop.species_list) == 1
 
-    # {1,2} vs {1,3}: two unmatched innovations, d_s = sqrt(2).
-    pop2 = make_pop(species_threshold=math.sqrt(2.0))
+    # {1,2} vs {1,3}: two unmatched innovations, d_s = 2/2 = 1.
+    pop2 = make_pop(species_threshold=1.0)
     pop2.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop2.insert_genome(MockGenome(2, [1, 3], 0.3))
     assert len(pop2.species_list) == 1
@@ -255,12 +281,12 @@ def test_assignment_is_cyclic_not_shuffled() -> None:
     """Equal-threshold ties prefer species in cyclic order from the cursor."""
 
     # Build two species under a tight threshold, then raise it so a new genome
-    # is compatible with both (δ=2 ≤ 2) and must join the first examined.
+    # is compatible with both (δ = 1.5 ≤ 1.5) and must join the first examined.
     pop = make_pop(species_threshold=0.5, rng_seed=0)
     pop.insert_genome(MockGenome(1, [1], 0.5))
     pop.insert_genome(MockGenome(2, [10], 0.5))
     assert len(pop.species_list) == 2
-    pop.species_threshold = 2.0
+    pop.species_threshold = 1.5
     pop.assignment_species = 0
     child = MockGenome(3, [100, 200], 0.4)
     pop.insert_genome(child)
@@ -311,22 +337,33 @@ def test_capacity_one_keeps_global_best() -> None:
 
 
 def test_duplicate_replace_stays_in_same_species() -> None:
-    """A better historical duplicate replaces in place; a worse one is discarded."""
+    """A better enabled-gate duplicate replaces in place; a worse one is discarded."""
 
-    pop = make_pop()
-    original = MockGenome(1, [1, 2], 0.5, enabled=[True, False])
-    pop.insert_genome(original)
-    species_id = original.metadata["species_id"]
-    worse = MockGenome(2, [1, 2], 0.9, enabled=[True, False])
-    assert pop.insert_genome(worse)
-    assert worse.metadata["insert_type"] == "discarded"
-    assert worse.metadata["discard_reason"] == "duplicate_of_better"
-    assert worse.metadata["lost_to"] == 1
-    better = MockGenome(3, [1, 2], 0.1, enabled=[True, False])
-    assert pop.insert_genome(better)
-    assert better.metadata["species_id"] == species_id
-    assert pop.species_list[0].latest_genome.genome_number == 3
-    assert original not in pop._all_genomes()
+    messages: list[str] = []
+    handler_id = logger.add(lambda record: messages.append(record.record["message"]))
+    try:
+        pop = make_pop()
+        original = MockGenome(1, [1, 2], 0.5, enabled=[True, False])
+        pop.insert_genome(original)
+        species_id = original.metadata["species_id"]
+        # Same enabled set {1}; different disabled history must not avoid the
+        # duplicate check now that speciation matches steady state / islands.
+        worse = MockGenome(2, [1, 3], 0.9, enabled=[True, False])
+        assert pop.insert_genome(worse)
+        assert worse.metadata["insert_type"] == "discarded"
+        assert worse.metadata["discard_reason"] == "duplicate_of_better"
+        assert worse.metadata["lost_to"] == 1
+        better = MockGenome(3, [1, 4], 0.1, enabled=[True, False])
+        assert pop.insert_genome(better)
+        assert better.metadata["species_id"] == species_id
+        assert pop.species_list[0].latest_genome.genome_number == 3
+        assert original not in pop._all_genomes()
+    finally:
+        logger.remove(handler_id)
+
+    outcome = [line for line in messages if line.startswith("speciation action=")]
+    replaced = next(line for line in outcome if "action=duplicate_replaced" in line)
+    assert "distance=na" in replaced
 
 
 def test_capacity_discard_records_reason() -> None:
@@ -393,29 +430,26 @@ def test_restore_rejects_population_genomes_without_species_id() -> None:
 
 
 def test_quantum_and_classical_distance_can_split_species() -> None:
-    """Matching enabled structure still splits when quantum/classical distance is large.
+    """Near-identical enabled sets still split when quantum/classical distance is large.
 
-    Disabled-gate masks differ so historical signatures are not treated as
-    duplicates, while enabled innovations stay ``{1, 2, 3}`` (``d_s = 0``).
+    Enabled sets differ by one innovation so they are not duplicates. With
+    ``c_s = 0`` that structural gap does not contribute, so ``d_q`` / ``d_c``
+    decide the join.
     """
 
-    enabled = [True, True, True, False]
     params_zero = {1: [0.0], 2: [0.0], 3: [0.0]}
 
     first = MockGenome(
         1,
         [1, 2, 3, 4],
         loss=0.1,
-        enabled=enabled,
         gate_parameters=params_zero,
         classical=[0.0, 0.0],
     )
-    # distinct signature via a different disabled innovation id
     quantum_far = MockGenome(
         2,
         [1, 2, 3, 5],
         loss=0.2,
-        enabled=enabled,
         gate_parameters={1: [math.pi], 2: [0.0], 3: [0.0]},
         classical=[0.0, 0.0],
     )
@@ -423,25 +457,21 @@ def test_quantum_and_classical_distance_can_split_species() -> None:
         3,
         [1, 2, 3, 6],
         loss=0.3,
-        enabled=enabled,
         gate_parameters=params_zero,
         classical=[1.0, 0.0],
     )
 
-    # structure alone would join; a high quantum weight splits first and second
     quantum_pop = make_pop(species_threshold=0.5, c_s=0.0, c_q=1.0, c_c=0.0)
     quantum_pop.insert_genome(first)
     quantum_pop.insert_genome(quantum_far)
     assert len(quantum_pop.species_list) == 2
 
-    # a high classical weight splits first and third
     classical_pop = make_pop(species_threshold=0.5, c_s=0.0, c_q=0.0, c_c=1.0)
     classical_pop.insert_genome(
         MockGenome(
             1,
             [1, 2, 3, 4],
             loss=0.1,
-            enabled=enabled,
             gate_parameters=params_zero,
             classical=[0.0, 0.0],
         )
@@ -539,6 +569,7 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
 def test_round_robin_cursor_and_species_deletion() -> None:
     """The breeding cursor rotates and is repaired when species disappear."""
 
+    # Default 0.6 keeps these three histories in separate species.
     pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
     pop.insert_genome(compatible(1, 0.1, 0))
     pop.insert_genome(distant(2, 0.2, (10, 20)))

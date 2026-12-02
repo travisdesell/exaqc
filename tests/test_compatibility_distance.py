@@ -79,13 +79,17 @@ class _Genome:
         return self.names
 
 
-def test_structural_distance_is_sqrt_of_the_symmetric_difference() -> None:
-    """Unmatched enabled innovations contribute their square root."""
+def test_structural_distance_is_normalized_symmetric_difference() -> None:
+    """Unmatched enabled innovations are a fraction of the larger history."""
 
     assert structural_distance([], []) == 0.0
     assert structural_distance([1, 2, 2], [2, 1]) == 0.0
-    assert structural_distance([1, 2, 5], [1, 2]) == 1.0
-    assert structural_distance([1, 2], [3, 4]) == pytest.approx(math.sqrt(4))
+    # one unmatched, larger history size 3 → 1/3
+    assert structural_distance([1, 2, 5], [1, 2]) == pytest.approx(1.0 / 3.0)
+    # fully disjoint equal size → 4/2 = 2
+    assert structural_distance([1, 2], [3, 4]) == pytest.approx(2.0)
+    # one unmatched on a size-1 vs size-2 pair → 1/2
+    assert structural_distance([1], [1, 2]) == pytest.approx(0.5)
 
 
 def test_angular_difference_wraps_on_a_two_pi_circle() -> None:
@@ -137,8 +141,8 @@ def test_compatibility_distance_sums_weighted_components() -> None:
 
     left = _Genome([1, 2], {1: [0.0]}, [0.0, 0.0])
     right = _Genome([1, 3], {1: [math.pi]}, [3.0, 0.0])
-    # d_s = sqrt(2), d_q = π, d_c = 3
-    expected = 2.0 * math.sqrt(2.0) + 0.5 * math.pi + 4.0 * 3.0
+    # d_s = |{2,3}| / 2 = 1, d_q = π, d_c = 3
+    expected = 2.0 * 1.0 + 0.5 * math.pi + 4.0 * 3.0
     distance = compatibility_distance(left, right, 2.0, 0.5, 4.0)
     assert distance == pytest.approx(expected)
     assert compatibility_distance(right, left, 2.0, 0.5, 4.0) == pytest.approx(distance)

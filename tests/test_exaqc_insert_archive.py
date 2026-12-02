@@ -99,7 +99,7 @@ class FakeGenome:
         return sorted(set(self.gates))
 
     def get_historical_gate_signature(self) -> frozenset[tuple[int, bool]]:
-        """Returns historical duplicate identity for speciation.
+        """Returns full ``(innovation, enabled)`` pairs for analysis helpers.
 
         Returns:
             Pairs of innovation number and enabled flag (all enabled here).
