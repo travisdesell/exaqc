@@ -479,7 +479,10 @@ class BaseNoiseModel(ABC):
                 "--noise_calibration and --noise_qubits are also given, in which case only "
                 "that chip's wiring is used (its error rates are not). 'calibration' builds "
                 "the card from that chip instead (its gate errors, durations, T1 and T2, as "
-                "medians over the chosen qubits) when no simulated card is available. Sets "
+                "medians over the chosen qubits) when no simulated card is available. "
+                "'calibration_full' builds it from the chip's whole profile: each chosen "
+                "qubit's and wired pair's own errors, durations, T1 and T2, plus each "
+                "qubit's start-up and readout error, all counted in p_fail. Sets "
                 "--noise_type device_card."
             ),
         )
@@ -526,8 +529,8 @@ class BaseNoiseModel(ABC):
                 without ``--noise_device_card``, ``--noise_device_card`` with
                 another noise type, the card cannot be read
                 (:func:`src.noise.device_card.load_device_card`), or
-                ``--noise_device_card calibration`` is given without
-                ``--noise_calibration`` (or its chosen qubits have no two-qubit
+                ``--noise_device_card calibration`` (or ``calibration_full``) is
+                given without ``--noise_calibration`` (or its chosen qubits have no two-qubit
                 gate between them, :func:`src.noise.calibration_card.card_from_chip`).
         """
         placement = {
@@ -573,19 +576,20 @@ class BaseNoiseModel(ABC):
                     "go together (they set the wiring)."
                 )
             from src.noise.device_card import (
-                CALIBRATION_CARD,
+                CALIBRATION_CARDS,
+                CALIBRATION_FULL_CARD,
                 load_device_card,
                 wired_slot_pairs,
             )
 
-            if noise_device_card == CALIBRATION_CARD and noise_calibration is None:
+            if noise_device_card in CALIBRATION_CARDS and noise_calibration is None:
                 raise ValueError(
-                    f"--noise_device_card {CALIBRATION_CARD} builds the card from a chip; "
+                    f"--noise_device_card {noise_device_card} builds the card from a chip; "
                     "give --noise_calibration and --noise_qubits."
                 )
             card = (
                 None
-                if noise_device_card == CALIBRATION_CARD
+                if noise_device_card in CALIBRATION_CARDS
                 else load_device_card(noise_device_card)
             )
             if noise_calibration is not None:
@@ -601,7 +605,10 @@ class BaseNoiseModel(ABC):
 
                     chip = cls.from_calibration(raw, list(physical_qubits))
                     card = card_from_chip(
-                        chip.per_qubit, raw["backend"]["name"], chip.calibration_date
+                        chip.per_qubit,
+                        raw["backend"]["name"],
+                        chip.calibration_date,
+                        per_qubit_detail=noise_device_card == CALIBRATION_FULL_CARD,
                     )
                 card["wired_pairs"] = wired_slot_pairs(raw, physical_qubits)
                 card["wiring"] = {

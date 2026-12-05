@@ -156,9 +156,10 @@ class PennyLaneNoiseModel(SyntheticChannels, ChipChannels, DeviceCardChannels):
     def before_input_encoding(self, wires: Sequence[int]) -> None:
         """Apply noise to the qubits' starting state, before the data is loaded.
 
-        Chip noise (``ibm_backend``) only: each qubit's start-up error from
-        the calibration file (:meth:`apply_initialization_error`). Synthetic
-        noise and no noise add nothing here.
+        Chip noise (``ibm_backend``): each qubit's start-up error from the
+        calibration file (:meth:`apply_initialization_error`). A per-qubit
+        device card (``calibration_full``): the same, from the card. Other
+        cards, synthetic noise and no noise add nothing here.
 
         Args:
             wires: All of the circuit's wires.
@@ -169,6 +170,8 @@ class PennyLaneNoiseModel(SyntheticChannels, ChipChannels, DeviceCardChannels):
         """
         if self.noise_type == "ibm_backend":
             self.apply_initialization_error(wires)
+        elif self.noise_type == "device_card":
+            self._apply_card_start_up(wires)
 
     def after_input_encoding(self, input_wires: Sequence[int]) -> None:
         """Apply noise after classical input encoding.
@@ -250,8 +253,9 @@ class PennyLaneNoiseModel(SyntheticChannels, ChipChannels, DeviceCardChannels):
         timeline = getattr(self, "_card_timeline", None)
         if timeline is None:
             return
+        slots = timeline.idle_slot_before.get(id(gate), {})
         for wire, wait in sorted(timeline.idle_before.get(id(gate), {}).items()):
-            self._apply_idle(wire, wait)
+            self._apply_idle(wire, wait, slots.get(wire))
 
     def after_gate(self, gate_wires: Sequence[int], gate: Gate | None = None) -> None:
         """Apply noise after an evolved quantum gate.
@@ -311,9 +315,10 @@ class PennyLaneNoiseModel(SyntheticChannels, ChipChannels, DeviceCardChannels):
         (:meth:`apply_readout_error`), whatever ``--noise_before_measurement``
         says, since a real chip always misreads at its measured rates.
 
-        Device-card noise (idle on): every wire gets the card's idle channel
-        for the time between its last gate and the end of the circuit. The
-        card has no readout error.
+        Device-card noise: with idle on, every wire gets the card's idle
+        channel for the time between its last gate and the end of the
+        circuit. A per-qubit card (``calibration_full``) then adds each
+        measured qubit's own readout error; other cards have none.
 
         Synthetic noise: when ``--noise_before_measurement`` is on (off by
         default), applies the configured channel once more on the measured
@@ -325,15 +330,24 @@ class PennyLaneNoiseModel(SyntheticChannels, ChipChannels, DeviceCardChannels):
 
         Returns:
             None. Inserts the readout channels (chip noise), the final idle
-            channels (device-card noise) or the configured channel
+            channels and, for a per-qubit card, the readout channels
+            (device-card noise) or the configured channel
             (synthetic noise, switch on) into the QNode being built, or
             nothing.
         """
         if self.noise_type == "device_card":
             timeline = getattr(self, "_card_timeline", None)
             if timeline is not None:
+                final_slot = timeline.final_slot or list(
+                    range(len(timeline.idle_at_end))
+                )
                 for wire, wait in enumerate(timeline.idle_at_end):
-                    self._apply_idle(wire, wait)
+                    self._apply_idle(wire, wait, final_slot[wire])
+                self._apply_card_readout(
+                    measurement_wires, [final_slot[w] for w in measurement_wires]
+                )
+            else:
+                self._apply_card_readout(measurement_wires, list(measurement_wires))
         elif self.noise_type == "ibm_backend":
             # read each wire out on the chip qubit its state ended on
             schedule = getattr(self, "_schedule", None)

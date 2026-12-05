@@ -928,7 +928,7 @@ slower, roughly the square of the noiseless cost.
 | `--noise_qubits` | none | Comma-separated physical qubits of that file that wires 0, 1, ... map to (e.g. `10,11,12,13`); list exactly as many as each circuit has wires, the larger of `--input_qubits` and `--output_qubits`; consecutive qubits must be wired neighbours. Each genome is translated into the chip's own gates on these qubits, with moves where qubits are not wired together, and each gate is charged the noise of the chip gates it becomes. Requires `--noise_calibration` |
 | `--noise_transpile_level` | `2` | Chip noise: how hard Qiskit's translator shrinks each genome when turning it into the chip's gates (`0` to `3`). Use the same level as the real-chip run |
 | `--noise_transpile_seed` | `7` | Chip noise: seed for the translator's random choices, for repeatable runs |
-| `--noise_device_card` | none | Device-card noise: a card name from [`device_cards/`](./device_cards) (`transmon_detuned_schrod`, `transmon_detuned_lindblad_markov`, `transmon_detuned_lindblad_nm`, `transmon_detuned_mixed`; the baselines `naive_closed`, `naive_depol`; and `transmon_schrod`, `transmon_lindblad_markov`, `transmon_lindblad_nm`, `transmon_mixed`, whose `cx` Dr. Vogt marks invalid, kept only as a counterexample) or a card file's path. Sets `--noise_type device_card` (any other type is refused). Every pair of wires counts as wired unless `--noise_calibration` and `--noise_qubits` are also given, which then supply only that chip's wiring. Without a simulated card, `calibration` builds one from that chip instead (needs `--noise_calibration` and `--noise_qubits`): its `sx`/`cz` errors and durations and T1/T2, as medians over the chosen qubits, as relaxation plus a depolarizing remainder (`h` and `x` cost one `sx`, `cx` is `cz` plus two `sx`) and an idle channel from T1/T2. Every genome records the card |
+| `--noise_device_card` | none | Device-card noise: a card name from [`device_cards/`](./device_cards) (`transmon_detuned_schrod`, `transmon_detuned_lindblad_markov`, `transmon_detuned_lindblad_nm`, `transmon_detuned_mixed`; the baselines `naive_closed`, `naive_depol`; and `transmon_schrod`, `transmon_lindblad_markov`, `transmon_lindblad_nm`, `transmon_mixed`, whose `cx` Dr. Vogt marks invalid, kept only as a counterexample) or a card file's path. Sets `--noise_type device_card` (any other type is refused). Every pair of wires counts as wired unless `--noise_calibration` and `--noise_qubits` are also given, which then supply only that chip's wiring. Without a simulated card, `calibration` builds one from that chip instead (needs `--noise_calibration` and `--noise_qubits`): its `sx`/`cz` errors and durations and T1/T2, as medians over the chosen qubits, as relaxation plus a depolarizing remainder (`h` and `x` cost one `sx`, `cx` is `cz` plus two `sx`) and an idle channel from T1/T2. `calibration_full` builds it from the chip's whole profile instead, averaging nothing: each chosen qubit's own `sx` error, duration, T1 and T2 (its gates and idle channel), each wired pair's own `cz` (a `cx` in each direction), and each qubit's start-up and readout error (both directions), which the simulation adds and `p_fail` counts. Every genome records the card |
 | `--noise_idle` | on | Device-card noise: give waiting wires the card's idle channel (`--no-noise_idle` to disable) |
 
 **Device-card noise.** A device card (Dr. Vogt's optimal-control work; see the
@@ -975,7 +975,9 @@ they do for a single-objective run. Under
 [device-card noise](#classification) (`--noise_device_card`) it also records
 three hardware keys computed from the card without simulating anything:
 `p_fail` (the chance that any card gate or wait errs, assuming independent
-errors), `total_time_ns` (the circuit's duration on the card's device) and
+errors; with `--noise_device_card calibration_full`, also that any qubit
+starts wrong or any measured qubit is misread, so `1 - p_fail` is the expected
+share of error-free shots on that chip), `total_time_ns` (the circuit's duration on the card's device) and
 `n_entanglers` (its `cx` count, routing moves included). Under any noise
 (a device card, chip noise or a synthetic `--noise_type`) it also records how
 much the noise actually costs the trained genome: its best weights are scored
@@ -1046,7 +1048,7 @@ sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
 
 | Variable | Default | Description |
 |---|---|---|
-| `DEVICE_CARD` | `transmon_detuned_lindblad_markov` | `--noise_device_card`; `none` runs noiselessly (a baseline); `calibration` builds the card from the chip in `NOISE_CALIBRATION` / `NOISE_QUBITS` (both required). Part of the run name |
+| `DEVICE_CARD` | `transmon_detuned_lindblad_markov` | `--noise_device_card`; `none` runs noiselessly (a baseline); `calibration` builds the card from the chip in `NOISE_CALIBRATION` / `NOISE_QUBITS` (both required) as medians over those qubits, `calibration_full` from that chip's whole profile (each qubit's own numbers, plus start-up and readout error). Part of the run name |
 | `ALGORITHM` | `nsga2` | Population sub-command, `nsga2` or `nsga3`. Part of the run name |
 | `OBJECTIVES` | `loss:1 p_fail:1` (`loss:1 n_enabled_gates:1` without a card) | `--objectives`, as one quoted value |
 | `NOISE_IDLE` | `1` | `--noise_idle` (`1`) or `--no-noise_idle` (`0`) |

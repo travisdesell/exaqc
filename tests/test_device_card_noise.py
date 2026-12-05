@@ -338,6 +338,177 @@ def test_card_from_chip_matches_the_chip_numbers() -> None:
         card_from_chip({**per_qubit, "pairs": {}}, "ibm_test", None)
 
 
+def _full_profile_per_qubit() -> dict[str, Any]:
+    """Two chip qubits' calibration values, different enough to tell apart.
+
+    Returns:
+        Values as :meth:`ChipChannels.from_calibration` reads them, with the
+        start-up and readout errors a full-profile card uses.
+    """
+
+    return {
+        "qubits": [3, 4],
+        "t1": [100e-6, 300e-6],
+        "t2": [80e-6, 120e-6],
+        "gate_error_1q": [2e-4, 4e-4],
+        "gate_time_1q": [30e-9, 40e-9],
+        "pairs": {"3-4": {"gate_error_2q": 5e-3, "gate_time_2q": 70e-9}},
+        "init_error": [1e-3, 2e-3],
+        "prob_meas1_prep0": [0.01, 0.03],
+        "prob_meas0_prep1": [0.02, 0.05],
+    }
+
+
+def test_full_profile_card_keeps_each_qubits_own_numbers() -> None:
+    """``calibration_full`` gives every qubit and pair its own channel, start-up and readout."""
+
+    from src.noise.calibration_card import card_from_chip
+    from src.noise.device_card import (
+        gate_duration_ns,
+        gate_error_probability,
+        readout_error_probabilities,
+        start_up_error_probability,
+    )
+
+    card = card_from_chip(
+        _full_profile_per_qubit(),
+        "ibm_test",
+        "2026-11-06T12:00:00Z",
+        per_qubit_detail=True,
+    )
+
+    assert card["name"] == "calibration_full_ibm_test_2026-11-06"
+    # each qubit's own sx error (average -> process error * 3 / 2) and duration
+    assert gate_error_probability(card, "h", [0]) == pytest.approx(2e-4 * 1.5)
+    assert gate_error_probability(card, "h", [1]) == pytest.approx(4e-4 * 1.5)
+    assert gate_duration_ns(card, "x", [1]) == pytest.approx(40.0)
+    # cx in each direction: the pair's cz plus two sx on that direction's target
+    for control, target, error_1q, time_1q in ((0, 1, 4e-4, 40.0), (1, 0, 2e-4, 30.0)):
+        error_cx = 1 - (1 - 5e-3) * (1 - error_1q) ** 2
+        slots = [control, target]
+        assert gate_error_probability(card, "cx", slots) == pytest.approx(
+            error_cx * 5 / 4
+        )
+        assert gate_duration_ns(card, "cx", slots) == pytest.approx(70.0 + 2 * time_1q)
+    with pytest.raises(KeyError, match="not wired together"):
+        gate_error_probability(card, "cx", [0, 2])
+    # idle per qubit: X decays with that qubit's own T2
+    per_slot_idle = card["per_slot"]["idle"]
+    assert per_slot_idle[0]["100.0"]["X"] == pytest.approx(math.exp(-100e-9 / 80e-6))
+    assert per_slot_idle[1]["100.0"]["X"] == pytest.approx(math.exp(-100e-9 / 120e-6))
+    assert start_up_error_probability(card, 1) == pytest.approx(2e-3)
+    assert readout_error_probabilities(card, 1) == pytest.approx((0.03, 0.05))
+    # the median entries are kept, and without a slot they are what is used
+    assert gate_error_probability(card, "h") == pytest.approx(3e-4 * 1.5)
+    json.dumps(card)
+
+    # an ordinary card has no start-up or readout error
+    median = card_from_chip(_full_profile_per_qubit(), "ibm_test", None)
+    assert "per_slot" not in median
+    assert start_up_error_probability(median, 0) == 0.0
+    assert readout_error_probabilities(median, 0) == (0.0, 0.0)
+
+
+def test_full_profile_p_fail_counts_each_qubit_start_up_and_readout() -> None:
+    """p_fail on a per-qubit card uses each gate's own qubits, start-up and readout.
+
+    Wire 0 runs ``h`` (0-30 ns) then a ``cx`` 0->1 (40-180 ns, once wire 1's
+    ``x`` ends at 40 ns); wire 0 waits 10 ns for it. Only wire 1 is measured.
+    """
+
+    from src.noise.calibration_card import card_from_chip
+    from src.noise.device_card import gate_error_probability, idle_error_probability
+
+    card = card_from_chip(
+        _full_profile_per_qubit(), "ibm_test", None, per_qubit_detail=True
+    )
+    first, second = object(), object()
+    schedule = CompiledSchedule(
+        per_gate={
+            id(first): [ChipGate("h", [0], [0]), ChipGate("x", [1], [1])],
+            id(second): [ChipGate("cx", [0, 1], [0, 1])],
+        },
+        final_slot=[0, 1],
+    )
+
+    timeline = card_timeline(schedule, card, n_wires=2)
+    assert timeline.idle_before[id(second)] == pytest.approx({0: 10.0})
+    assert timeline.idle_slot_before[id(second)] == {0: 0}
+    assert timeline.makespan_ns == pytest.approx(40.0 + 150.0)
+
+    metrics = hardware_metrics(timeline, card, measured_wires=[1])
+    success = (
+        (1 - gate_error_probability(card, "h", [0]))
+        * (1 - gate_error_probability(card, "x", [1]))
+        * (1 - gate_error_probability(card, "cx", [0, 1]))
+        * (1 - idle_error_probability(card, 10.0, 0))
+        * (1 - 1e-3)
+        * (1 - 2e-3)  # both qubits' start-up error
+        * (1 - 0.5 * (0.03 + 0.05))  # only wire 1 is read out, on qubit 1
+    )
+    assert metrics["p_fail"] == pytest.approx(1 - success)
+    assert metrics["n_entanglers"] == 1.0
+
+
+def test_full_profile_card_runs_alike_on_both_targets(tmp_path: Path) -> None:
+    """--noise_device_card calibration_full simulates the same noise on both targets.
+
+    It adds start-up and readout error, so its output differs from the
+    median card's on the same chip qubits.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    fake_provider = pytest.importorskip("qiskit_ibm_runtime.fake_provider")
+    from src.noise.calibration.backends import (
+        fetch_raw_calibration,
+        save_raw_calibration,
+    )
+
+    raw = fetch_raw_calibration(fake_provider.FakeTorino())
+    calibration = str(save_raw_calibration(raw, tmp_path / "calibration"))
+
+    def settings(card: str) -> dict[str, Any]:
+        """The genome noise settings for a calibration-built card on qubits 0-1.
+
+        Args:
+            card: ``"calibration"`` or ``"calibration_full"``.
+
+        Returns:
+            The ``noise_*`` settings.
+        """
+        model = PennyLaneNoiseModel.from_args(
+            _parse(
+                [
+                    "--noise_device_card",
+                    card,
+                    "--noise_calibration",
+                    calibration,
+                    "--noise_qubits",
+                    "0,1",
+                ]
+            )
+        )
+        return model.to_hyperparameters()
+
+    full = settings("calibration_full")
+    assert full["noise_device_card"]["model"] == "ibm_calibration_per_qubit"
+    assert len(full["noise_device_card"]["per_slot"]["readout"]) == 2
+
+    pennylane = _quantum_probs("pennylane", hyperparameters=full)
+    qiskit = _quantum_probs("qiskit", hyperparameters=full)
+    median = _quantum_probs("pennylane", hyperparameters=settings("calibration"))
+
+    assert qiskit == pytest.approx(pennylane, abs=1e-6)
+    assert not np.allclose(pennylane, median)
+
+    with pytest.raises(ValueError, match="builds the card from a chip"):
+        PennyLaneNoiseModel.from_args(
+            _parse(["--noise_device_card", "calibration_full"])
+        )
+
+
 def test_calibration_card_flag_builds_rates_and_wiring_from_a_chip(
     tmp_path: Path,
 ) -> None:

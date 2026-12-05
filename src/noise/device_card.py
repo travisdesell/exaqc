@@ -21,11 +21,18 @@ Device-card noise charges a genome for the card gates it really becomes:
    says how long each wire waits before each gate and before measurement; the
    card's idle channel for that long is applied there, on the waiting wire.
 
-The card describes one qubit's gates and one coupled pair's ``cx``; every
-qubit and every wired pair of the circuit gets those same numbers (a device
-built from identical copies). Which pairs are wired is either all of them, or
-the pairs an IBM calibration's coupling map wires among the chosen physical
-qubits (``--noise_calibration`` with ``--noise_qubits``).
+A card normally describes one qubit's gates and one coupled pair's ``cx``;
+every qubit and every wired pair of the circuit gets those same numbers (a
+device built from identical copies). Which pairs are wired is either all of
+them, or the pairs an IBM calibration's coupling map wires among the chosen
+physical qubits (``--noise_calibration`` with ``--noise_qubits``).
+
+A *per-qubit* card (``card["per_slot"]``, built by
+``--noise_device_card calibration_full``) instead gives every chosen chip
+qubit its own gates and idle channel, every wired pair its own ``cx`` in each
+direction, and every qubit its start-up and readout error, looked up by the
+slot (position in ``--noise_qubits``) a translated gate runs on. Every lookup
+here takes the slots and falls back to the shared numbers for an ordinary card.
 
 The same timeline also gives three simulation-free objectives
 (:func:`hardware_metrics`): ``p_fail``, ``total_time_ns`` and
@@ -39,6 +46,7 @@ import math
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -54,6 +62,14 @@ DEVICE_CARD_DIR = Path(__file__).resolve().parents[2] / "device_cards"
 #: by ``--noise_calibration`` and ``--noise_qubits`` instead of reading a card
 #: file (see :mod:`src.noise.calibration_card`).
 CALIBRATION_CARD = "calibration"
+
+#: The ``--noise_device_card`` value that builds a *per-qubit* card from the
+#: chip's calibration: each chosen qubit's and wired pair's own numbers, plus
+#: start-up and readout error (see :mod:`src.noise.calibration_card`).
+CALIBRATION_FULL_CARD = "calibration_full"
+
+#: The ``--noise_device_card`` values built from a calibration, not read from a file.
+CALIBRATION_CARDS: tuple[str, ...] = (CALIBRATION_CARD, CALIBRATION_FULL_CARD)
 
 #: The gates genomes are translated into for device-card noise. ``rz`` is a
 #: virtual frame change (no pulse, no error, no time), as on real transmon
@@ -263,46 +279,164 @@ def kraus_from_pauli_probabilities(probabilities: dict[str, float]) -> list[np.n
     ]
 
 
-def gate_error_probability(card: dict[str, Any], gate: str) -> float:
+def gate_entry(
+    card: dict[str, Any], gate: str, slots: Sequence[int] | None = None
+) -> dict[str, Any]:
+    """The card entry (duration and Pauli channel) for one gate where it runs.
+
+    Args:
+        card: A card from :func:`load_device_card` or
+            :func:`src.noise.calibration_card.card_from_chip`.
+        gate: The card gate, e.g. ``"h"`` or ``"cx"`` (not the virtual ``rz``).
+        slots: The chip qubits it runs on, as positions in ``--noise_qubits``
+            (control first for ``cx``). Used only by a per-qubit card;
+            ``None`` takes the card's shared entry.
+
+    Returns:
+        ``{"T_ns", "wires", "pauli_error"}`` for that gate on those qubits.
+
+    Raises:
+        KeyError: If the card has no such gate, or a per-qubit card has none
+            on those qubits (for ``cx``: they are not wired together).
+    """
+
+    per_slot = card.get("per_slot")
+    if per_slot is None or slots is None:
+        return card["gates"][gate]
+    if len(slots) == 1:
+        return per_slot["gates"][gate][int(slots[0])]
+    key = "-".join(str(int(s)) for s in slots)
+    try:
+        return per_slot["gates"][gate][key]
+    except KeyError:
+        raise KeyError(
+            f"the per-qubit card has no {gate} on slots {key}; they are not wired together."
+        ) from None
+
+
+def gate_error_probability(
+    card: dict[str, Any], gate: str, slots: Sequence[int] | None = None
+) -> float:
     """The chance a card gate suffers any Pauli error.
 
     Args:
         card: A card from :func:`load_device_card`.
         gate: The card gate, e.g. ``"h"`` or ``"cx"``; ``"rz"`` is virtual.
+        slots: Where it runs, for a per-qubit card (see :func:`gate_entry`).
 
     Returns:
         ``1 - p_identity``, at least 0; 0 for ``rz``.
 
     Raises:
-        KeyError: If the card has no such gate.
+        KeyError: If the card has no such gate (see :func:`gate_entry`).
     """
 
     if gate == "rz":
         return 0.0
-    entry = card["gates"][gate]
+    entry = gate_entry(card, gate, slots)
     identity = "I" * int(entry["wires"])
     return max(0.0, 1.0 - float(entry["pauli_error"][identity]))
 
 
-def gate_duration_ns(card: dict[str, Any], gate: str) -> float:
+def gate_duration_ns(
+    card: dict[str, Any], gate: str, slots: Sequence[int] | None = None
+) -> float:
     """How long a card gate's pulse takes.
 
     Args:
         card: A card from :func:`load_device_card`.
         gate: The card gate; ``"rz"`` is virtual and takes no time.
+        slots: Where it runs, for a per-qubit card (see :func:`gate_entry`).
 
     Returns:
         The duration in nanoseconds.
 
     Raises:
-        KeyError: If the card has no such gate.
+        KeyError: If the card has no such gate (see :func:`gate_entry`).
     """
 
-    return 0.0 if gate == "rz" else float(card["gates"][gate]["T_ns"])
+    return 0.0 if gate == "rz" else float(gate_entry(card, gate, slots)["T_ns"])
+
+
+def start_up_error_probability(card: dict[str, Any], slot: int) -> float:
+    """The chance a chip qubit starts in 1 instead of 0.
+
+    Args:
+        card: A card; only a per-qubit card records start-up error.
+        slot: The qubit, as a position in ``--noise_qubits``.
+
+    Returns:
+        IBM's ``init_error`` for that qubit, or 0 for any other card.
+    """
+
+    per_slot = card.get("per_slot")
+    return 0.0 if per_slot is None else float(per_slot["init_error"][int(slot)])
+
+
+def readout_error_probabilities(card: dict[str, Any], slot: int) -> tuple[float, float]:
+    """A chip qubit's readout error in each direction.
+
+    Args:
+        card: A card; only a per-qubit card records readout error.
+        slot: The qubit read out, as a position in ``--noise_qubits``.
+
+    Returns:
+        ``(prob_meas1_prep0, prob_meas0_prep1)``: reading 1 when it was 0, and
+        0 when it was 1; ``(0, 0)`` for any other card.
+    """
+
+    per_slot = card.get("per_slot")
+    if per_slot is None:
+        return 0.0, 0.0
+    p10, p01 = per_slot["readout"][int(slot)]
+    return float(p10), float(p01)
+
+
+def readout_kraus(prob_meas1_prep0: float, prob_meas0_prep1: float) -> list[np.ndarray]:
+    """Kraus operators of an asymmetric readout error, applied just before measuring.
+
+    Flips a 0 to 1 with the first chance and a 1 to 0 with the second, as
+    Qiskit Aer and chip noise do. It also erases superpositions, which is
+    harmless because a measurement in the 0/1 basis follows at once.
+
+    Args:
+        prob_meas1_prep0: The chance of reading 1 when the qubit is 0.
+        prob_meas0_prep1: The chance of reading 0 when the qubit is 1.
+
+    Returns:
+        The four 2x2 Kraus operators.
+    """
+
+    a = min(max(prob_meas1_prep0, 0.0), 1.0)
+    b = min(max(prob_meas0_prep1, 0.0), 1.0)
+    return [
+        np.array([[math.sqrt(1.0 - a), 0.0], [0.0, 0.0]]),
+        np.array([[0.0, 0.0], [math.sqrt(a), 0.0]]),
+        np.array([[0.0, math.sqrt(b)], [0.0, 0.0]]),
+        np.array([[0.0, 0.0], [0.0, math.sqrt(1.0 - b)]]),
+    ]
+
+
+def _idle_grid(card: dict[str, Any], slot: int | None) -> dict[str, dict[str, float]]:
+    """The idle grid (duration -> Pauli transfer diagonal) for one wire.
+
+    Args:
+        card: A card from :func:`load_device_card`.
+        slot: The chip qubit the wire waits on, for a per-qubit card; ``None``
+            takes the card's shared grid.
+
+    Returns:
+        The grid; empty when the card has no idle data.
+    """
+
+    per_slot = card.get("per_slot")
+    if per_slot is None or slot is None:
+        return card["idle"]
+    return per_slot["idle"][int(slot)]
 
 
 def idle_ptm_diagonal(
-    card: dict[str, Any], duration_ns: float
+    card: dict[str, Any], duration_ns: float, slot: int | None = None
 ) -> dict[str, float] | None:
     """The idle channel's Pauli transfer diagonal for one wait.
 
@@ -315,15 +449,18 @@ def idle_ptm_diagonal(
     Args:
         card: A card from :func:`load_device_card`.
         duration_ns: How long the wire waits.
+        slot: The chip qubit it waits on, for a per-qubit card; ``None`` takes
+            the card's shared idle channel.
 
     Returns:
         Pauli label -> diagonal entry, or ``None`` when the wait is not
         positive or the card has no idle data (the naive cards).
     """
 
-    if duration_ns <= 0.0 or not card["idle"]:
+    idle = _idle_grid(card, slot)
+    if duration_ns <= 0.0 or not idle:
         return None
-    grid = sorted((float(key), value) for key, value in card["idle"].items())
+    grid = sorted((float(key), value) for key, value in idle.items())
     for grid_duration, diagonal in grid:
         if math.isclose(grid_duration, duration_ns):
             return {k: max(v, 0.0) for k, v in diagonal.items()}
@@ -347,7 +484,7 @@ def idle_ptm_diagonal(
 
 
 def idle_pauli_probabilities(
-    card: dict[str, Any], duration_ns: float
+    card: dict[str, Any], duration_ns: float, slot: int | None = None
 ) -> dict[str, float] | None:
     """The idle channel for one wait, as Pauli error probabilities.
 
@@ -356,13 +493,14 @@ def idle_pauli_probabilities(
     Args:
         card: A card from :func:`load_device_card`.
         duration_ns: How long the wire waits.
+        slot: The chip qubit it waits on, for a per-qubit card.
 
     Returns:
         ``{"I": ..., "X": ..., "Y": ..., "Z": ...}``, or ``None`` when there
         is no idle noise (see :func:`idle_ptm_diagonal`).
     """
 
-    diagonal = idle_ptm_diagonal(card, duration_ns)
+    diagonal = idle_ptm_diagonal(card, duration_ns, slot)
     if diagonal is None:
         return None
     labels = ["I", "X", "Y", "Z"]
@@ -373,19 +511,22 @@ def idle_pauli_probabilities(
     return dict(zip(labels, (float(p) for p in probabilities)))
 
 
-def idle_error_probability(card: dict[str, Any], duration_ns: float) -> float:
+def idle_error_probability(
+    card: dict[str, Any], duration_ns: float, slot: int | None = None
+) -> float:
     """The chance a wire waiting ``duration_ns`` suffers any Pauli error.
 
     Args:
         card: A card from :func:`load_device_card`.
         duration_ns: How long the wire waits.
+        slot: The chip qubit it waits on, for a per-qubit card.
 
     Returns:
         ``1 - p_identity`` of the idle channel, at least 0; 0 without idle
         data.
     """
 
-    probabilities = idle_pauli_probabilities(card, duration_ns)
+    probabilities = idle_pauli_probabilities(card, duration_ns, slot)
     if probabilities is None:
         return 0.0
     return max(0.0, 1.0 - probabilities["I"])
@@ -403,14 +544,21 @@ class CardTimeline:
         idle_before: For each enabled genome gate (keyed by ``id(gate)``), how
             long each of its card gates' wires waited before them, summed per
             wire: the idle noise added just before that genome gate.
+        idle_slot_before: For the same waits, the chip qubit (slot) each
+            waiting wire's state sat on, which a per-qubit card's idle
+            channel is looked up by.
         idle_at_end: For each wire, how long it waits between its last gate
             and the end of the circuit (measurement).
+        final_slot: For each wire, the slot its state ends on: where it idles
+            at the end and is read out.
         makespan_ns: When the last gate finishes.
         gates: Every card gate in the translation, encoding first.
     """
 
     idle_before: dict[int, dict[int, float]] = field(default_factory=dict)
+    idle_slot_before: dict[int, dict[int, int]] = field(default_factory=dict)
     idle_at_end: list[float] = field(default_factory=list)
+    final_slot: list[int] = field(default_factory=list)
     makespan_ns: float = 0.0
     gates: list[ChipGate] = field(default_factory=list)
 
@@ -437,21 +585,22 @@ def card_timeline(
     free_at = [0.0] * n_wires
     timeline = CardTimeline()
 
-    def place(chip_gate: ChipGate) -> dict[int, float]:
+    def place(chip_gate: ChipGate) -> dict[int, tuple[float, int]]:
         """Starts one card gate as soon as its wires are free.
 
         Args:
             chip_gate: The card gate.
 
         Returns:
-            How long each of its wires waited for it.
+            For each of its wires that waited for it, how long, and the slot
+            the wire's state waited on (the slot the gate then runs on).
         """
         start = max(free_at[w] for w in chip_gate.wires)
-        end = start + gate_duration_ns(card, chip_gate.name)
+        end = start + gate_duration_ns(card, chip_gate.name, chip_gate.slots)
         waits = {}
-        for w in chip_gate.wires:
+        for w, slot in zip(chip_gate.wires, chip_gate.slots):
             if start - free_at[w] > 1e-9:
-                waits[w] = start - free_at[w]
+                waits[w] = (start - free_at[w], slot)
             free_at[w] = end
         timeline.gates.append(chip_gate)
         return waits
@@ -460,17 +609,29 @@ def card_timeline(
         place(chip_gate)
     for gate_key, chip_gates in schedule.per_gate.items():
         waits: dict[int, float] = {}
+        slots: dict[int, int] = {}
         for chip_gate in chip_gates:
-            for wire, wait in place(chip_gate).items():
+            for wire, (wait, slot) in place(chip_gate).items():
                 waits[wire] = waits.get(wire, 0.0) + wait
+                # a wire that waits twice inside one genome gate is charged on
+                # the qubit it first waited on (states only move by routing)
+                slots.setdefault(wire, slot)
         timeline.idle_before[gate_key] = waits
+        timeline.idle_slot_before[gate_key] = slots
 
     timeline.makespan_ns = max(free_at, default=0.0)
     timeline.idle_at_end = [timeline.makespan_ns - t for t in free_at]
+    timeline.final_slot = (
+        list(schedule.final_slot) if schedule.final_slot else list(range(n_wires))
+    )
     return timeline
 
 
-def hardware_metrics(timeline: CardTimeline, card: dict[str, Any]) -> dict[str, float]:
+def hardware_metrics(
+    timeline: CardTimeline,
+    card: dict[str, Any],
+    measured_wires: Sequence[int] | None = None,
+) -> dict[str, float]:
     """Simulation-free hardware objectives for a translated genome.
 
     ``p_fail`` is the chance that at least one card gate or one idle period
@@ -480,30 +641,71 @@ def hardware_metrics(timeline: CardTimeline, card: dict[str, Any]) -> dict[str, 
     error-free run. This follows Dr. Vogt's ``hardware_metrics``, counted over
     the translated card gates (routing moves and data loading included).
 
+    A per-qubit card charges each gate and wait the numbers of the chip qubits
+    it happens on (a wire's waits on different qubits counted separately), and
+    adds every qubit's chance of starting in 1 and every measured qubit's
+    chance of being misread (the mean of its two readout directions).
+
     Args:
         timeline: The genome's card timeline (:func:`card_timeline`).
         card: A card from :func:`load_device_card`.
+        measured_wires: The wires read out at the end, whose readout error a
+            per-qubit card adds; ``None`` means every wire.
 
     Returns:
         ``p_fail``, ``total_time_ns`` (the makespan, i.e. depth in
         nanoseconds) and ``n_entanglers`` (the number of ``cx``).
     """
 
+    per_qubit = card.get("per_slot") is not None
     log_success = 0.0
     n_entanglers = 0
     for chip_gate in timeline.gates:
         if len(chip_gate.wires) >= 2:
             n_entanglers += 1
-        log_success += _log_one_minus(gate_error_probability(card, chip_gate.name))
+        log_success += _log_one_minus(
+            gate_error_probability(card, chip_gate.name, chip_gate.slots)
+        )
 
-    waiting = [0.0] * len(timeline.idle_at_end)
-    for waits in timeline.idle_before.values():
+    # Each wire's waiting time, summed per qubit it waited on (one qubit for
+    # an ordinary card, whose idle channel is the same everywhere).
+    n_wires = len(timeline.idle_at_end)
+    final_slot = timeline.final_slot or list(range(n_wires))
+    waiting: dict[tuple[int, int | None], float] = {}
+
+    def add_wait(wire: int, slot: int, wait: float) -> None:
+        """Adds one wait to its wire's (and, per qubit, its qubit's) total.
+
+        Args:
+            wire: The waiting wire.
+            slot: The chip qubit its state waited on.
+            wait: How long, in nanoseconds.
+
+        Returns:
+            None. Updates ``waiting``.
+        """
+        key = (wire, slot if per_qubit else None)
+        waiting[key] = waiting.get(key, 0.0) + wait
+
+    for gate_key, waits in timeline.idle_before.items():
+        slots = timeline.idle_slot_before.get(gate_key, {})
         for wire, wait in waits.items():
-            waiting[wire] += wait
+            add_wait(wire, slots.get(wire, wire), wait)
     for wire, wait in enumerate(timeline.idle_at_end):
-        waiting[wire] += wait
-    for wait in waiting:
-        log_success += _log_one_minus(idle_error_probability(card, wait))
+        add_wait(wire, final_slot[wire], wait)
+    for (wire, slot), wait in sorted(
+        waiting.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)
+    ):
+        log_success += _log_one_minus(idle_error_probability(card, wait, slot))
+
+    if per_qubit:
+        for wire in range(n_wires):
+            # every wire starts on its own slot
+            log_success += _log_one_minus(start_up_error_probability(card, wire))
+        measured = range(n_wires) if measured_wires is None else measured_wires
+        for wire in measured:
+            p10, p01 = readout_error_probabilities(card, final_slot[int(wire)])
+            log_success += _log_one_minus(0.5 * (p10 + p01))
 
     return {
         "p_fail": 1.0 - math.exp(log_success),

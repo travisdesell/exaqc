@@ -23,6 +23,17 @@ measured error -- Pauli-twirled into the card's form:
 
 Unlike a simulated card, this one knows only IBM's averages: no leakage, no
 memory effects, and an even split of the unexplained error over the Paulis.
+
+``--noise_device_card calibration_full`` builds a *per-qubit* card from the
+same file instead (``per_qubit_detail=True``): nothing is averaged. Each
+chosen qubit gets its own ``h``/``x`` channel and idle channel from its own
+T1, T2 and ``sx`` error and duration; each wired pair its own ``cx`` in each
+direction (its ``cz`` plus the target's two ``sx``); and each qubit its own
+start-up error and readout error in both directions. Those are the numbers
+chip noise (``--noise_type ibm_backend``) uses, so this card simulates the
+same chip while keeping the hardware objectives (``p_fail``), which now count
+start-up and readout error too. The median entries are still written, for
+anything that reads a card without a qubit.
 """
 
 from __future__ import annotations
@@ -97,8 +108,101 @@ def _gate_pauli_probabilities(
     return {label: (1.0 - lam) * p + lam / dim**2 for label, p in combined.items()}
 
 
+def _idle_grid(t1: float, t2: float) -> dict[str, dict[str, float]]:
+    """One qubit's idle channel on :data:`IDLE_GRID_NS`, as Pauli transfer diagonals.
+
+    Args:
+        t1: Relaxation time in seconds.
+        t2: Dephasing time in seconds (capped at ``2 * t1``).
+
+    Returns:
+        Duration in ns, as text -> ``{"I": 1, "X": e^(-t/T2), "Y": e^(-t/T2),
+        "Z": e^(-t/T1)}``.
+    """
+
+    idle = {}
+    for duration_ns in IDLE_GRID_NS:
+        seconds = duration_ns * 1e-9
+        decay_xy = math.exp(-seconds / min(t2, 2.0 * t1))
+        decay_z = math.exp(-seconds / t1)
+        idle[str(duration_ns)] = {"I": 1.0, "X": decay_xy, "Y": decay_xy, "Z": decay_z}
+    return idle
+
+
+def _per_slot_section(per_qubit: dict[str, Any]) -> dict[str, Any]:
+    """Every chosen qubit's and wired pair's own card entries (nothing averaged).
+
+    Args:
+        per_qubit: The chosen qubits' values, as for :func:`card_from_chip`,
+            plus ``init_error``, ``prob_meas1_prep0`` and ``prob_meas0_prep1``
+            per qubit.
+
+    Returns:
+        ``gates`` (``h``/``x``: one entry per slot; ``cx``: ``"control-target"``
+        slot pairs, both directions of every wired pair), ``idle`` (one grid
+        per slot), ``init_error`` (per slot) and ``readout`` (per slot,
+        ``[prob_meas1_prep0, prob_meas0_prep1]``).
+    """
+
+    qubits = list(per_qubit["qubits"])
+    slot = {q: i for i, q in enumerate(qubits)}
+    t1s, t2s = per_qubit["t1"], per_qubit["t2"]
+    errors_1q, times_1q = per_qubit["gate_error_1q"], per_qubit["gate_time_1q"]
+
+    one_qubit = []
+    for t1, t2, error, time in zip(t1s, t2s, errors_1q, times_1q):
+        channel = _gate_pauli_probabilities(
+            error, [_relaxation_pauli_probabilities(t1, t2, time)]
+        )
+        one_qubit.append({"T_ns": time * 1e9, "wires": 1, "pauli_error": channel})
+
+    cx = {}
+    for key, pair in per_qubit["pairs"].items():
+        a, b = (slot[int(q)] for q in key.split("-"))
+        for control, target in ((a, b), (b, a)):
+            # cx = h cz h: the pair's cz plus two sx on the target
+            time_cx = pair["gate_time_2q"] + 2.0 * times_1q[target]
+            error_cx = (
+                1.0 - (1.0 - pair["gate_error_2q"]) * (1.0 - errors_1q[target]) ** 2
+            )
+            channel = _gate_pauli_probabilities(
+                error_cx,
+                [
+                    _relaxation_pauli_probabilities(t1s[w], t2s[w], time_cx)
+                    for w in (control, target)
+                ],
+            )
+            cx[f"{control}-{target}"] = {
+                "T_ns": time_cx * 1e9,
+                "wires": 2,
+                "pauli_error": channel,
+            }
+
+    return {
+        "gates": {
+            "h": one_qubit,
+            "x": [
+                dict(entry, pauli_error=dict(entry["pauli_error"]))
+                for entry in one_qubit
+            ],
+            "cx": cx,
+        },
+        "idle": [_idle_grid(t1, t2) for t1, t2 in zip(t1s, t2s)],
+        "init_error": [float(p) for p in per_qubit["init_error"]],
+        "readout": [
+            [float(p10), float(p01)]
+            for p10, p01 in zip(
+                per_qubit["prob_meas1_prep0"], per_qubit["prob_meas0_prep1"]
+            )
+        ],
+    }
+
+
 def card_from_chip(
-    per_qubit: dict[str, Any], chip: str, date: str | None
+    per_qubit: dict[str, Any],
+    chip: str,
+    date: str | None,
+    per_qubit_detail: bool = False,
 ) -> dict[str, Any]:
     """Builds a device card from chip noise's per-qubit calibration values.
 
@@ -106,15 +210,23 @@ def card_from_chip(
         per_qubit: The chosen qubits' values, as
             :meth:`src.noise.chip_channels.ChipChannels.from_calibration` reads
             them (``t1``, ``t2``, ``gate_error_1q``, ``gate_time_1q`` per qubit,
-            and ``pairs`` with ``gate_error_2q`` and ``gate_time_2q``).
+            and ``pairs`` with ``gate_error_2q`` and ``gate_time_2q``; with
+            ``per_qubit_detail``, also ``init_error``, ``prob_meas1_prep0``
+            and ``prob_meas0_prep1`` per qubit).
         chip: The chip's name, e.g. ``"ibm_fez"``.
         date: The calibration's date.
+        per_qubit_detail: Also give every qubit and wired pair its own
+            entries, start-up error and readout error (``per_slot``,
+            :func:`_per_slot_section`), as ``--noise_device_card
+            calibration_full`` does. False builds the median card of
+            ``--noise_device_card calibration``.
 
     Returns:
         A card in the compact form of
         :func:`src.noise.device_card.load_device_card`, named
-        ``calibration_<chip>_<date>``, with ``wired_pairs`` set to ``None``
-        (the caller sets the wiring).
+        ``calibration_<chip>_<date>`` (``calibration_full_<chip>_<date>`` with
+        ``per_qubit_detail``), with ``wired_pairs`` set to ``None`` (the
+        caller sets the wiring).
 
     Raises:
         ValueError: If no wired pair of the chosen qubits has a two-qubit gate.
@@ -142,20 +254,16 @@ def card_from_chip(
     relax_cx = _relaxation_pauli_probabilities(t1, t2, time_cx)
     two_qubit = _gate_pauli_probabilities(error_cx, [relax_cx, relax_cx])
 
-    idle = {}
-    for duration_ns in IDLE_GRID_NS:
-        seconds = duration_ns * 1e-9
-        decay_xy = math.exp(-seconds / min(t2, 2.0 * t1))
-        decay_z = math.exp(-seconds / t1)
-        idle[str(duration_ns)] = {"I": 1.0, "X": decay_xy, "Y": decay_xy, "Z": decay_z}
+    idle = _idle_grid(t1, t2)
 
     # the day is enough to name it; the full timestamp is kept below
-    name = f"calibration_{chip}" + (f"_{date[:10]}" if date else "")
-    return {
+    prefix = "calibration_full" if per_qubit_detail else "calibration"
+    name = f"{prefix}_{chip}" + (f"_{date[:10]}" if date else "")
+    card = {
         "name": name,
         "file": None,
         "architecture": chip,
-        "model": "ibm_calibration",
+        "model": "ibm_calibration_per_qubit" if per_qubit_detail else "ibm_calibration",
         "gates": {
             "h": {"T_ns": time_1q * 1e9, "wires": 1, "pauli_error": one_qubit},
             "x": {"T_ns": time_1q * 1e9, "wires": 1, "pauli_error": dict(one_qubit)},
@@ -175,3 +283,6 @@ def card_from_chip(
             "gate_time_2q": time_2q,
         },
     }
+    if per_qubit_detail:
+        card["per_slot"] = _per_slot_section(per_qubit)
+    return card
