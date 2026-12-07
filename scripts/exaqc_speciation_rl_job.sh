@@ -13,11 +13,13 @@
 # This is normally submitted by scripts/submit_exaqc_speciation_rl_jobs.sh.
 # One job is one run.
 #
-# Trainer and circuit defaults follow the walker2d islands archive
-# exaqc_minibatch_2d_mesh_4x5_walker2d_i20_1 (PPO, learning rate 0.003,
-# 500 episodes, improvement cutoff 60, ry / expval, mutation uniform 1 7).
-# Binary / n-ary / exponential crossover rates and --ppo_minibatch are left at
-# the entry-point defaults, which already match that archive (0, 0.2, 0.1, 128).
+# Trainer and circuit defaults follow the Walker2d runs whose Adam steps usually
+# added nothing, artifacts/exaqc_eval30_param_gates_*walker2d* : PPO, learning
+# rate 0.0005, 20 episodes, improvement cutoff 5, 30 eval episodes, log every
+# episode, entropy 0.015, u3 / probs, mutation uniform 1 3, parents uniform 2 5,
+# eval seed 1000, train_vs_validation_bias 0. The genome budget stays 10000.
+# Crossover rates and --ppo_minibatch stay at the entry-point defaults (0, 0.2,
+# 0.1, 128), which already match those runs.
 #
 # This job belongs to os9660: account examm-rnn on tigris, archives and logs
 # under /home/os9660/exaqc, and the virtualenv at /home/os9660/envs/exaqc.
@@ -55,11 +57,12 @@ ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 HEALTHY_REWARD_ENVIRONMENTS="hopper walker2d ant humanoid"
 
 HEALTHY_REWARD=${HEALTHY_REWARD:-}
-EPISODES=${EPISODES:-500}
-IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-60}
-LOG_EVERY=${LOG_EVERY:-5}
+EPISODES=${EPISODES:-20}
+IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-5}
+LOG_EVERY=${LOG_EVERY:-1}
 NUMBER_GENOMES=${NUMBER_GENOMES:-10000}
-EVAL_SEED=${EVAL_SEED:-}
+# ${VAR-default} so EVAL_SEED= still clears the pin. Those Walker2d runs used 1000.
+EVAL_SEED=${EVAL_SEED-1000}
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
 
 if [ $# -lt 9 ] || [ $# -gt 10 ]; then
@@ -164,23 +167,24 @@ COMMAND=(
     --algo ppo
     --logging_level INFO
     --env "$ENVIRONMENT"
-    --learning_rate 0.003
+    --learning_rate 0.0005
     --rollout_steps 2048
     --max_steps 1000
     --input_qubits "$INPUT_QUBITS"
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
-    --entropy_coef 0.0
+    --entropy_coef 0.015
     --episodes "$EPISODES"
     ${HEALTHY_REWARD_ARGUMENTS[@]+"${HEALTHY_REWARD_ARGUMENTS[@]}"}
-    --eval_episodes 20
+    --eval_episodes 30
+    --train_vs_validation_bias 0.0
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"
-    --mutation_strategy uniform 1 7
-    --parent_strategy uniform 2 7
-    -qim ry
-    -qom expval
+    --mutation_strategy uniform 1 3
+    --parent_strategy uniform 2 5
+    -qim u3
+    -qom probs
     --encoding linear
     --decoding linear
     --use_only "${USE_ONLY_GATES[@]}"

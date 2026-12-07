@@ -1162,12 +1162,13 @@ same fixed trainer settings: `--algo ppo --learning_rate 0.0005
 queues one Slurm job per run of
 [`scripts/exaqc_speciation_rl_job.sh`](./scripts/exaqc_speciation_rl_job.sh).
 Each job is a `steady_state_speciation` reinforcement-learning search. Trainer
-defaults follow the walker2d islands archive
-`exaqc_minibatch_2d_mesh_4x5_walker2d_i20_1` (`--algo ppo --learning_rate 0.003
---rollout_steps 2048 --max_steps 1000 --entropy_coef 0.0 --episodes 500
---eval_episodes 20 --ema_alpha 0.1 --log_every 5 --improvement_cutoff 60
--qim ry -qom expval --mutation_strategy uniform 1 7 --parent_strategy uniform 2 7`),
-not the settings in `scripts/exaqc_rl_job.sh`. Population defaults are 30 genomes
+defaults follow the Walker2d islands runs
+`exaqc_eval30_param_gates_*walker2d*` (`--algo ppo --learning_rate 0.0005
+--rollout_steps 2048 --max_steps 1000 --entropy_coef 0.015 --episodes 20
+--eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1 --log_every 1
+--improvement_cutoff 5 --train_vs_validation_bias 0.0 -qim u3 -qom probs
+--mutation_strategy uniform 1 3 --parent_strategy uniform 2 5`). The genome
+budget is `10000` rather than those runs' `50000`. Population defaults are 30 genomes
 and threshold `1.3`, with `c_s = c_q = c_c = 1`. Jobs use Slurm account
 `examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`, and
 activate `/home/os9660/envs/exaqc`. `c_q` and `c_c` are part of the archive
@@ -1184,11 +1185,11 @@ C_Q=0 C_C=0 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq0cc0 walker2d 6 
 | `SPECIES_THRESHOLD` | `1.3` | `--species_threshold` (must be `> 0`) |
 | `C_S` / `C_Q` / `C_C` | `1` / `1` / `1` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
-| `EPISODES` | `500` | `--episodes`; 0 scores inherited weights without training |
-| `IMPROVEMENT_CUTOFF` | `60` | `--improvement_cutoff`; 0 disables early stopping |
-| `LOG_EVERY` | `5` | `--log_every` |
+| `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
+| `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
+| `LOG_EVERY` | `1` | `--log_every` |
 | `NUMBER_GENOMES` | `10000` | `--number_genomes` |
-| `EVAL_SEED` | unset | `--eval_seed`; unset draws one per genome |
+| `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
 | `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
 | `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
