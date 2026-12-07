@@ -56,6 +56,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [classification](#classification)
   - [teacher](#teacher)
   - [reinforcement_learning](#reinforcement_learning)
+    - [Cluster speciation jobs](#cluster-speciation-jobs)
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
   - [visualize_rl](#visualize_rl)
@@ -133,7 +134,8 @@ mpiexec -n 12 python3 -m src.examples.classification ... steady_state --max_popu
 
 > **Long runs should abort on a crash.** If any rank raises, the rest keep
 > waiting on it and the job idles until its time limit. Starting the module
-> through `python3 -m mpi4py -m <module>` (as `scripts/exaqc_rl_job.sh` and the
+> through `python3 -m mpi4py -m <module>` (as `scripts/exaqc_rl_job.sh`,
+> `scripts/exaqc_speciation_rl_job.sh`, and the
 > [local run scripts](#local-run-scripts) do) makes an uncaught exception on any
 > rank abort the whole job instead.
 
@@ -1153,6 +1155,47 @@ same fixed trainer settings: `--algo ppo --learning_rate 0.0005
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
 | `LOG_EVERY` | `1` | `--log_every` |
 | `EVAL_SEED` | `50` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+
+#### Cluster speciation jobs
+
+[`scripts/submit_exaqc_speciation_rl_jobs.sh`](./scripts/submit_exaqc_speciation_rl_jobs.sh)
+queues one Slurm job per run of
+[`scripts/exaqc_speciation_rl_job.sh`](./scripts/exaqc_speciation_rl_job.sh).
+Each job is a `steady_state_speciation` reinforcement-learning search. Trainer
+defaults follow the walker2d islands archive
+`exaqc_minibatch_2d_mesh_4x5_walker2d_i20_1` (`--algo ppo --learning_rate 0.003
+--rollout_steps 2048 --max_steps 1000 --entropy_coef 0.0 --episodes 500
+--eval_episodes 20 --ema_alpha 0.1 --log_every 5 --improvement_cutoff 60
+-qim ry -qom expval --mutation_strategy uniform 1 7 --parent_strategy uniform 2 7`),
+not the settings in `scripts/exaqc_rl_job.sh`. Population defaults are 30 genomes
+and threshold `1.3`, with `c_s = c_q = c_c = 1`. Jobs use Slurm account
+`examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`, and
+activate `/home/os9660/envs/exaqc`. `c_q` and `c_c` are part of the archive
+name, so two calibration cells do not resume each other.
+
+```
+sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
+C_Q=0 C_C=0 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq0cc0 walker2d 6 6
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_POPULATION_SIZE` | `30` | `--max_population_size` |
+| `SPECIES_THRESHOLD` | `1.3` | `--species_threshold` (must be `> 0`) |
+| `C_S` / `C_Q` / `C_C` | `1` / `1` / `1` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
+| `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
+| `EPISODES` | `500` | `--episodes`; 0 scores inherited weights without training |
+| `IMPROVEMENT_CUTOFF` | `60` | `--improvement_cutoff`; 0 disables early stopping |
+| `LOG_EVERY` | `5` | `--log_every` |
+| `NUMBER_GENOMES` | `10000` | `--number_genomes` |
+| `EVAL_SEED` | unset | `--eval_seed`; unset draws one per genome |
+| `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
+| `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
+| `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
+| `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
+| `SLURM_ACCOUNT` / `SLURM_PARTITION` | `examm-rnn` / `tigris` | Override the job script's `#SBATCH -A` / `-p` |
+| `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
+| `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
 
 ### [`refine_genome`](./src/examples/refine_genome.py)
 

@@ -93,8 +93,10 @@ documented there, and most are also wrapped by a script in
   `scripts/run_ppsn2026_classification.sh` (the 2026 PPSN experiments).
 - **Reinforcement learning:** `python3 -m src.examples.reinforcement_learning`,
   wrapped by `scripts/run_rl.sh` (a configurable local run),
-  `scripts/run_ppsn2026_rl.sh` (the 2026 PPSN experiments), and the Slurm pair
-  `scripts/submit_exaqc_rl_jobs.sh` / `scripts/exaqc_rl_job.sh`.
+  `scripts/run_ppsn2026_rl.sh` (the 2026 PPSN experiments), the island Slurm pair
+  `scripts/submit_exaqc_rl_jobs.sh` / `scripts/exaqc_rl_job.sh`, and the speciation
+  Slurm pair `scripts/submit_exaqc_speciation_rl_jobs.sh` /
+  `scripts/exaqc_speciation_rl_job.sh`.
 
   The `run_classification.sh` / `run_rl.sh` scripts take every setting as an
   environment variable, documented in the README's "Local run scripts" section
