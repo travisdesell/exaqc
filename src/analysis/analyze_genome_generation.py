@@ -21,29 +21,31 @@ import matplotlib.pyplot as plt
 from loguru import logger
 
 from src.circuits.circuit import CircuitGenome
-from src.utils.genome_archive import iter_run_genome_dicts
+from src.utils.genome_archive import (
+    is_unevaluated_seed,
+    iter_run_genome_dicts,
+)
 
 
 def get_group_metrics(
     input_directories: list[str], metric: str, group: str | None = None
 ) -> tuple[dict[str, dict[str, int]], dict[str, list[float]], int, int]:
-    """
-    Parses through the given input directories for runs with the 'group' flag and then
-    generates the count statistics for mutation insertion rates. If the group flag is not
-    provided then use all input directories.
+    """Parses run directories for mutation insertion rates and best-metric stats.
 
     Every genome a run saved is read, from the run's ``genomes.sqlar`` archive or,
     for runs written before the archive existed, its ``all_genomes/`` directory.
+    The unevaluated seed stub archived for genealogy is skipped because it has
+    no fitness; it remains in the archive for ancestry.
 
     Args:
-        input_directories: the run directories to look through
-        metric: the metric to track (e.g., test_acc, valid_acc)
-        group: the string to glob for run directories to use in the metrics calculation if
-            provided.
+        input_directories: The run directories to look through.
+        metric: The fitness key to track (e.g. ``test_acc``, ``valid_acc``).
+        group: Substring a run directory must contain to be included; all
+            directories are used when omitted.
 
     Returns:
-        The mutation counts by type dict, a dict of the different metric lists, and
-        the best genome n gates and n parameters
+        Mutation counts by operator and insert type, metric lists per run, and
+        the overall best genome's gate and parameter counts.
     """
 
     print(f"PARSING FILES FOR GROUP '{group}' WITH METRIC '{metric}'")
@@ -73,6 +75,9 @@ def get_group_metrics(
         best_n_parameters = 10000
 
         for genome_json, genome in iter_run_genome_dicts(directory):
+            if is_unevaluated_seed(genome):
+                continue
+
             metric_value = genome["fitness"][metric]
             n_gates = len(genome["gates"])
             n_parameters = sum([len(gate["parameters"]) for gate in genome["gates"]])

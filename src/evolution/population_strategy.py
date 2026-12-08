@@ -60,8 +60,9 @@ class PopulationStrategy(ABC):
         """Records a genome that just left the retained population.
 
         The newcomer is archived with its own insert outcome. A genome that was
-        already archived and is later evicted or replaced must be reported here
-        so the archive can stop counting it as inserted.
+        already archived keeps that outcome: later removal is recorded
+        separately (``removed_reason`` / ``removed_lost_to``) and queued for
+        the archive. Current membership comes from population events.
 
         Args:
             genome: The genome removed from the retained population.
@@ -69,10 +70,20 @@ class PopulationStrategy(ABC):
             lost_to: The genome it lost to, when there is one.
 
         Returns:
-            None. Marks ``genome`` discarded and queues it for the archive.
+            None. Sets removal metadata without changing ``insert_type``, and
+            queues the genome for the archive.
+
+        Raises:
+            ValueError: If ``reason`` is not one of :data:`DISCARD_REASONS`.
         """
 
-        mark_discarded(genome, reason, lost_to)
+        if reason not in DISCARD_REASONS:
+            raise ValueError(
+                f"Unknown discard reason {reason!r}; expected one of {DISCARD_REASONS}."
+            )
+        genome.metadata["removed_reason"] = reason
+        if lost_to is not None:
+            genome.metadata["removed_lost_to"] = int(lost_to)
         pending = getattr(self, "_removed_from_population", None)
         if pending is None:
             pending = []
@@ -205,8 +216,8 @@ class PopulationStrategy(ABC):
             )
 
         if args.population_strategy == "steady_state_speciation":
-            # Older archives predate --max_species_size; fill with the recorded
-            # global capacity so restore stays valid (must be <= max_population_size).
+            # An omitted cap, including older archives that never recorded
+            # --max_species_size, follows global capacity.
             max_species_size = getattr(args, "max_species_size", None)
             if max_species_size is None:
                 max_species_size = args.max_population_size

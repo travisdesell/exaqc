@@ -190,9 +190,8 @@ def make_pop(
     ``|I_a △ I_b| / |I_a ∪ I_b|`` the structural term lies in ``[0, 1]``.
     Fully disjoint equal-size histories score ``1``, so they do not join at
     ``0.5``. The previous ``|△| / max(|I|)`` default of ``0.6`` is not used.
-    Production defaults ``max_species_size`` to ``30``; small test populations
-    pass a per-species cap that fits under ``max_population_size`` unless the
-    caller sets ``max_species_size`` explicitly.
+    An omitted ``max_species_size`` follows ``max_population_size``. Tests set
+    the cap explicitly when it should differ from global capacity.
 
     Args:
         max_population_size: Global capacity.
@@ -274,8 +273,9 @@ def test_max_species_size_evicts_worst_within_species() -> None:
     assert {genome.genome_number for genome in pop._all_genomes()} == {2}
     assert worse.metadata["insert_type"] == "discarded"
     assert worse.metadata.get("discard_reason") == "worse_than_species"
-    # The resident that left was already archived as inserted; the search
-    # reports it so that row can be updated.
+    # The resident that left keeps the insert outcome it was archived with.
+    assert first.metadata["insert_type"] in {"inserted", "global_best"}
+    assert first.metadata.get("removed_reason") == "worse_than_species"
     assert pop.take_removed() == [(1, "worse_than_species", 2)]
 
 
@@ -709,7 +709,7 @@ def test_constructor_and_parser_bounds() -> None:
     assert args.c_q == 1.0
     assert args.c_c == 1.0
     assert args.max_population_size == 30
-    assert args.max_species_size == 30
+    assert args.max_species_size is None
 
     with pytest.raises(ValueError, match="c_q"):
         make_pop(c_q=-0.1)
@@ -723,6 +723,60 @@ def test_constructor_and_parser_bounds() -> None:
         make_pop(species_threshold=0.0)
     with pytest.raises(ValueError, match="inter_species_parent_rate"):
         make_pop(inter_species_parent_rate=1.5)
+
+
+def test_initialization_ends_after_evaluated_candidates() -> None:
+    """A full species does not keep the search initializing past the budget.
+
+    With a per-species cap of one, every later compatible genome replaces the
+    resident, so the retained count stays at one. Initialization still ends
+    once ``max_population_size`` candidates have been evaluated, and breeding
+    uses whoever is retained.
+    """
+
+    pop = make_pop(max_population_size=4, max_species_size=1, species_threshold=1.0)
+    for number in range(1, 4):
+        assert pop.insert_genome(compatible(number, 0.5 - number / 100.0, number))
+        assert len(pop._all_genomes()) == 1
+        assert pop.is_initializing()
+    assert pop.insert_genome(compatible(4, 0.1, 4))
+    assert len(pop._all_genomes()) == 1
+    assert pop.insertions == 4
+    assert not pop.is_initializing()
+    parent, metadata = pop.get_parent()
+    assert parent is not None
+    assert parent.genome_number == 4
+    assert metadata["crossover_type"] == "mutation"
+
+
+def test_restore_next_species_id_includes_extinct_species() -> None:
+    """The next species id continues past species that no longer have members."""
+
+    from types import SimpleNamespace
+
+    pop = make_pop(max_population_size=4)
+    survivor = compatible(5, 0.2, 0)
+    assert pop.insert_genome(survivor)
+    restored = make_pop(max_population_size=4)
+    restored.restore(
+        SimpleNamespace(
+            population=[survivor],
+            inserted_genomes=8,
+            best_genome=survivor,
+            next_genome_number=9,
+            max_species_id=6,
+        )
+    )
+    assert restored.next_species_id == 7
+    assert not restored.is_initializing()
+
+
+def test_omitted_species_cap_follows_population_capacity() -> None:
+    """A population smaller than 30 is valid when no species cap is given."""
+
+    pop = SteadyStateSpeciation(4, compare)
+    assert pop.max_species_size == 4
+    assert pop.max_population_size == 4
 
 
 def test_is_initializing_and_get_parent_empty() -> None:

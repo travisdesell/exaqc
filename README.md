@@ -418,7 +418,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 | Argument | Default | Description |
 |---|---|---|
 | `--max_population_size` | `30` | Genomes retained across all species |
-| `--max_species_size` | `30` | Max genomes in any one species; must be `<= --max_population_size`; full niches drop their worst member (species count uncapped) |
+| `--max_species_size` | `None` | Max genomes in any one species. When omitted, equals `--max_population_size`. An explicit value must be `<= --max_population_size`. Full niches drop their worst member (species count uncapped) |
 | `--species_threshold` | `0.5` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
 | `--c_s` | `1.0` | Coefficient on the structural distance |
 | `--c_q` | `1.0` | Coefficient on the quantum angular distance |

@@ -236,6 +236,9 @@ _ADDED_GENOME_COLUMNS: tuple[tuple[str, str], ...] = (
     # Speciation summary column; added here so main's format-7 migrator
     # brings older archives up to date when they are reopened for writing.
     ("species", "species INTEGER"),
+    # Later removal, kept apart from the original insert_type.
+    ("removed_reason", "removed_reason TEXT"),
+    ("removed_lost_to", "removed_lost_to INTEGER"),
 )
 
 _SCHEMA = """
@@ -266,6 +269,8 @@ CREATE TABLE IF NOT EXISTS genomes(
     evaluated_host TEXT,
     evaluated_rank INTEGER,
     discard_reason TEXT,
+    removed_reason TEXT,
+    removed_lost_to INTEGER,
     initial_metrics TEXT,
     best_metrics TEXT,
     last_metrics TEXT,
@@ -608,7 +613,8 @@ def iter_run_genome_dicts(run_dir: str) -> Iterator[tuple[str, dict[str, Any]]]:
 
     Yields:
         ``(source, genome)`` pairs: a label naming where the genome was read
-        from (for logging) and the serialized genome dict.
+        from (for logging) and the serialized genome dict. Includes the
+        unevaluated seed stub when the run archived one for genealogy.
     """
 
     archive_path = os.path.join(run_dir, ARCHIVE_FILENAME)
@@ -621,6 +627,26 @@ def iter_run_genome_dicts(run_dir: str) -> Iterator[tuple[str, dict[str, Any]]]:
     for genome_json in Path(run_dir, "all_genomes").glob("*.json"):
         with open(genome_json, "r", encoding="utf-8") as genome_file:
             yield str(genome_json), json.load(genome_file)
+
+
+def is_unevaluated_seed(genome: dict[str, Any]) -> bool:
+    """Reports whether ``genome`` is the unevaluated seed stub kept for ancestry.
+
+    The search archives the initial empty circuit so parent links resolve. It
+    has ``insert_type`` ``seed`` and no fitness. Analysis that reads fitness
+    should skip it; genealogy and parent lookups should keep using it.
+
+    Args:
+        genome: A serialized genome dict from an archive or legacy JSON file.
+
+    Returns:
+        True when the genome is marked as the unevaluated seed.
+    """
+
+    metadata = genome.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    return metadata.get("insert_type") == "seed"
 
 
 def _finite_or_none(value: Any) -> Any:
@@ -1621,17 +1647,18 @@ class GenomeArchive:
         reason: str,
         lost_to: int | None = None,
     ) -> bool:
-        """Marks a previously archived genome as no longer in the population.
+        """Records that a previously archived genome left the population.
 
-        Species and island counts that read ``insert_type`` then match the live
-        population: a member evicted or replaced after it was stored no longer
-        stays ``inserted``. Its ``species`` (and ``island``) columns are left
-        as recorded, so the niche it left is still visible.
+        The original ``insert_type`` stays as it was when the genome was
+        accepted (including ``global_best``). Removal is stored separately as
+        ``removed_reason`` and ``removed_lost_to``. Current membership is
+        reconstructed from ``population_events``, not from ``insert_type``.
+        The ``species`` and ``island`` columns are left as recorded.
 
         Args:
             genome_number: The genome that left the retained population.
             reason: Why it left (a discard reason).
-            lost_to: The genome it lost to, stored in its JSON metadata.
+            lost_to: The genome it lost to, stored with the removal.
 
         Returns:
             True if the summary and stored JSON were updated, False if the
@@ -1648,9 +1675,9 @@ class GenomeArchive:
             """Updates the summary row and the stored genome JSON."""
 
             connection.execute(
-                "UPDATE genomes SET insert_type = ?, discard_reason = ? "
+                "UPDATE genomes SET removed_reason = ?, removed_lost_to = ? "
                 "WHERE genome_number = ?",
-                ("discarded", reason, genome_number),
+                (reason, None if lost_to is None else int(lost_to), genome_number),
             )
             row = connection.execute(
                 "SELECT sz, data FROM sqlar WHERE name = ?",
@@ -1660,10 +1687,9 @@ class GenomeArchive:
                 return
             payload = json.loads(_decode_member(row[0], row[1]))
             metadata = payload.setdefault("metadata", {})
-            metadata["insert_type"] = "discarded"
-            metadata["discard_reason"] = reason
+            metadata["removed_reason"] = reason
             if lost_to is not None:
-                metadata["lost_to"] = int(lost_to)
+                metadata["removed_lost_to"] = int(lost_to)
             data = json.dumps(payload, ensure_ascii=False, indent=4).encode("utf-8")
             connection.execute(
                 "UPDATE sqlar SET mtime = ?, sz = ?, data = ? WHERE name = ?",
@@ -2238,7 +2264,10 @@ class GenomeArchive:
             Parallel lists: ``genome_number``, ``insertion``, ``y`` (``None`` when
             a genome has no value), ``insert_type``, ``generated_by`` (each
             genome's list of generating operators), ``operator`` (its first
-            generating operator), ``crossover_type``, ``island`` and ``species``.
+            generating operator), ``crossover_type``, ``island``, ``species``,
+            and ``in_population`` (whether the genome is in the live population
+            according to ``population_events``; every genome is treated as
+            retained when the archive recorded no population changes).
 
         Raises:
             ValueError: If ``y_key`` is not a valid key.
@@ -2255,6 +2284,17 @@ class GenomeArchive:
             parameters,
         ).fetchall()
         generated_by = [json.loads(row[4]) if row[4] else [] for row in rows]
+        has_events = (
+            self.connection.execute(
+                "SELECT 1 FROM population_events LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        if has_events:
+            members = set(self.population_at())
+            in_population = [int(row[0]) in members for row in rows]
+        else:
+            in_population = [True] * len(rows)
         return {
             "genome_number": [row[0] for row in rows],
             "insertion": [row[1] for row in rows],
@@ -2267,6 +2307,7 @@ class GenomeArchive:
             "crossover_type": [row[5] for row in rows],
             "island": [row[6] for row in rows],
             "species": [row[7] for row in rows],
+            "in_population": in_population,
         }
 
     def parent_links(self) -> dict[str, list[int]]:

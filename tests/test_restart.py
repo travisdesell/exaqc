@@ -495,6 +495,26 @@ def test_a_restart_takes_its_configuration_from_the_run() -> None:
     assert restart.differing_arguments(state, Namespace(number_genomes=50)) == {}
 
 
+def test_older_speciation_archive_keeps_capacity_as_species_cap() -> None:
+    """A run that never recorded a species cap is not given a later default."""
+
+    state = restart.RestartState(
+        archive_path="run/genomes.sqlar",
+        arguments={
+            "population_strategy": "steady_state_speciation",
+            "max_population_size": 4,
+            "species_threshold": 0.5,
+            "number_genomes": 10,
+        },
+        run_info={},
+    )
+    given = Namespace(max_species_size=30, number_genomes=10)
+
+    arguments = restart.restart_arguments(state, given)
+    assert arguments.max_species_size == 4
+    assert arguments.max_population_size == 4
+
+
 def test_a_restart_records_itself_without_disturbing_the_run(tmp_path) -> None:
     """Restarts are appended, leaving the original run's own record intact.
 

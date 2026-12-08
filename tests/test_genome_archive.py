@@ -25,6 +25,7 @@ from src.utils import genome_archive
 from src.utils.genome_archive import (
     ARCHIVE_FILENAME,
     GenomeArchive,
+    is_unevaluated_seed,
     iter_run_genome_dicts,
     load_genome_dict,
     resolve_archive_path,
@@ -540,7 +541,7 @@ def test_resolve_archive_path(tmp_path) -> None:
 
 
 def test_mark_no_longer_retained_updates_summary_and_json(tmp_path) -> None:
-    """An evicted genome stops counting as inserted, in the row and the JSON.
+    """Eviction records removal without rewriting the original insert outcome.
 
     Args:
         tmp_path: pytest per-test temporary directory (auto-removed).
@@ -548,19 +549,24 @@ def test_mark_no_longer_retained_updates_summary_and_json(tmp_path) -> None:
 
     genome = FakeGenome(
         4,
-        metadata={"insert_type": "inserted", "species_id": 0},
+        metadata={"insert_type": "global_best", "species_id": 0},
     )
     with create_archive(tmp_path) as archive:
         archive.add_genome(genome, insertion=1, species=0)
         assert archive.mark_no_longer_retained(4, "worse_than_species", lost_to=9)
-        summary = archive.list_genomes(filters={"insert_type": "discarded"})
+        summary = archive.list_genomes(filters={"insert_type": "global_best"})
         assert [row["genome_number"] for row in summary] == [4]
-        assert summary[0]["discard_reason"] == "worse_than_species"
         assert summary[0]["species"] == 0
+        row = archive.connection.execute(
+            "SELECT insert_type, removed_reason, removed_lost_to "
+            "FROM genomes WHERE genome_number = 4"
+        ).fetchone()
+        assert row == ("global_best", "worse_than_species", 9)
         stored = archive.get_genome_dict(4)
-        assert stored["metadata"]["insert_type"] == "discarded"
-        assert stored["metadata"]["discard_reason"] == "worse_than_species"
-        assert stored["metadata"]["lost_to"] == 9
+        assert stored["metadata"]["insert_type"] == "global_best"
+        assert stored["metadata"]["removed_reason"] == "worse_than_species"
+        assert stored["metadata"]["removed_lost_to"] == 9
+        assert "discard_reason" not in stored["metadata"]
 
 
 def test_load_genome_dict_reads_either_source(tmp_path) -> None:
@@ -619,3 +625,20 @@ def test_iter_run_genome_dicts_reads_archives_and_legacy_directories(tmp_path) -
     legacy = list(iter_run_genome_dicts(str(tmp_path / "legacy")))
     assert [genome["genome_number"] for _, genome in legacy] == [5]
     assert legacy[0][0] == str(legacy_dir / "genome_5.json")
+
+
+def test_is_unevaluated_seed_detects_genealogy_stub() -> None:
+    """Only the archived seed insert_type counts as the unevaluated stub."""
+
+    assert is_unevaluated_seed(
+        {"genome_number": 0, "fitness": None, "metadata": {"insert_type": "seed"}}
+    )
+    assert not is_unevaluated_seed(
+        {
+            "genome_number": 1,
+            "fitness": {"loss": 0.5},
+            "metadata": {"insert_type": "inserted"},
+        }
+    )
+    assert not is_unevaluated_seed({"genome_number": 2, "fitness": None})
+    assert not is_unevaluated_seed({"genome_number": 3, "metadata": "seed"})

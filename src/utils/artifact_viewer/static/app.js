@@ -713,19 +713,24 @@
 
   /**
    * Summarizes each species from the chart's genomes. Returns `speciesOf` (each
-   * genome's species, by genome number), `species` (each species' genome count
-   * and best value of `yKey`, with the genome holding it) and `migrations` (how
-   * many genomes were created in one species from a parent in another, keyed
-   * "parent species>child species").
+   * genome's species, by genome number — including rejected and later-evicted
+   * genomes, so ancestry and inter-species parent edges stay intact), `species`
+   * (each *active* species' current population size and best value of `yKey`
+   * among retained members) and `migrations` (how many genomes were created in
+   * one species from a parent in another, keyed "parent species>child species").
+   * Active sizes use `points.in_population` when present; without it every
+   * assigned genome still counts (older payloads).
    */
   function speciesStatistics(points, links, yKey) {
     const speciesOf = new Map();
     const species = new Map();
     const better = lowerIsBetter(yKey) ? (a, b) => a < b : (a, b) => a > b;
+    const retained = points.in_population;
     for (let i = 0; i < points.genome_number.length; i++) {
       const id = points.species[i];
       if (id === null || id === undefined) continue;
       speciesOf.set(points.genome_number[i], id);
+      if (retained && !retained[i]) continue;
       if (!species.has(id)) species.set(id, { genomes: 0, best: null, bestGenome: null });
       const entry = species.get(id);
       entry.genomes++;
@@ -2486,10 +2491,11 @@
 
     /**
      * Draws the run's species membership into its section when species exist and
-     * the section is open: a circle-layout flow graph (nodes sized by genome
-     * count, shaded by best charted metric; edges for inter-species parent→child
-     * creation), then the config meta and a per-species table with size bars.
-     * Clicking a species node or table row colors the chart around it.
+     * the section is open: a circle-layout flow graph (nodes sized by current
+     * population members per species, shaded by best charted metric among those
+     * members; edges for historical inter-species parent→child creation), then
+     * the config meta and a per-species table with size bars. Clicking a species
+     * node or table row colors the chart around it.
      */
     function renderSpeciesSummary() {
       if (!speciesSummaryNode || !speciesSummaryNode.open) return;
@@ -2728,7 +2734,7 @@
               "tr",
               {},
               h("th", { text: "species" }),
-              h("th", { class: "number", text: "genomes" }),
+              h("th", { class: "number", text: "members" }),
               h("th", { text: "size" }),
               h("th", { class: "number", text: `best ${state.yKey}` }),
               h("th", { text: "best genome" })

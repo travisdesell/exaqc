@@ -83,10 +83,11 @@ class SteadyStateSpeciation(PopulationStrategy):
         parser.add_argument(
             "--max_species_size",
             type=int,
-            default=30,
+            default=None,
             help=(
                 "Maximum genomes retained in any one species. Joining a full "
                 "species removes its worst member. Must be <= "
+                "--max_population_size. When omitted, equals "
                 "--max_population_size. There is no cap on the number of live "
                 "species."
             ),
@@ -138,7 +139,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         c_q: float = 1.0,
         c_c: float = 1.0,
         inter_species_parent_rate: float = 0.1,
-        max_species_size: int = 30,
+        max_species_size: int | None = None,
         rng_seed: int | None = None,
     ) -> None:
         """Creates a speciation population with global and per-species capacity.
@@ -158,8 +159,9 @@ class SteadyStateSpeciation(PopulationStrategy):
             c_c: Coefficient on the classical encoder and decoder distance.
             inter_species_parent_rate: Probability a multi-parent request mixes
                 species, when that path is eligible.
-            max_species_size: Maximum retained genomes in any one species
-                (independent of ``max_population_size``, but must be ``<=`` it).
+            max_species_size: Maximum retained genomes in any one species.
+                ``None`` uses ``max_population_size``. An explicit value must be
+                ``<=`` ``max_population_size``.
             rng_seed: Seed for shuffle and parent draws; ``None`` is unseeded.
 
         Raises:
@@ -169,6 +171,8 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         if max_population_size < 1:
             raise ValueError("max_population_size must be >= 1")
+        if max_species_size is None:
+            max_species_size = max_population_size
         if max_species_size < 1:
             raise ValueError("max_species_size must be >= 1")
         if max_species_size > max_population_size:
@@ -213,8 +217,9 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         Each genome goes back to the species recorded in its ``species_id``
         metadata. Species ids are never reused, so ``next_species_id`` resumes
-        after the highest restored id. The breeding and assignment cursors
-        start over (the same spirit as islands resetting ``current_island``).
+        after the highest species id in the archive, including species that
+        no longer have a member. The breeding and assignment cursors start
+        over (the same spirit as islands resetting ``current_island``).
 
         Args:
             state: The stopped run's state (see :mod:`src.utils.restart`).
@@ -254,9 +259,11 @@ class SteadyStateSpeciation(PopulationStrategy):
             species.recompute_latest()
             self.species_list.append(species)
 
-        self.next_species_id = (
-            max((species.species_id for species in self.species_list), default=-1) + 1
-        )
+        highest = max((species.species_id for species in self.species_list), default=-1)
+        archived = getattr(state, "max_species_id", None)
+        if archived is not None:
+            highest = max(highest, int(archived))
+        self.next_species_id = highest + 1
         self.insertions = state.inserted_genomes
         self.generation_species = 0
         self.assignment_species = 0
@@ -289,13 +296,20 @@ class SteadyStateSpeciation(PopulationStrategy):
         }
 
     def is_initializing(self) -> bool:
-        """Returns whether the retained population is still below capacity.
+        """Returns whether new genomes should still be mutations of the seed.
+
+        Initialization finishes when the retained population reaches
+        ``max_population_size``, or when that many candidates have been
+        evaluated, whichever comes first. A species cap can replace its worst
+        member forever, so the retained count alone would never finish.
 
         Returns:
-            True if fewer than ``max_population_size`` genomes are retained.
+            True while the search is still filling the population from the seed.
         """
 
-        return len(self._all_genomes()) < self.max_population_size
+        if len(self._all_genomes()) >= self.max_population_size:
+            return False
+        return self.insertions < self.max_population_size
 
     def get_best_genome(self) -> CircuitGenome | None:
         """Returns the globally best retained genome, or ``None`` if empty.

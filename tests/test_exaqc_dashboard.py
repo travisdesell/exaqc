@@ -863,9 +863,11 @@ def test_points_and_genealogy(viewer_url: str) -> None:
         "qubit_swap",
     ]
     assert points["generated_by"][1] == ["add_gate", "clone"]
+    assert points["in_population"] == [True, True, True, False]
 
     genealogy = get_json(f"{viewer_url}/api/runs/0/genealogy?y=loss")
     assert genealogy["points"]["y"] == [0.5, 0.4, 0.3, 0.9]
+    assert genealogy["points"]["in_population"] == [True, True, True, False]
     assert list(zip(genealogy["links"]["child"], genealogy["links"]["parent"])) == [
         (1, 0),
         (2, 0),
@@ -1128,6 +1130,7 @@ def test_speciation_runs_show_species_and_each_parents_species(tmp_path) -> None
         assert b"speciesSummaryNode" in app_js
         assert b'speciesCount > 0 ? "species"' in app_js
         assert b"speciesStatistics" in app_js
+        assert b"points.in_population" in app_js
         assert b"species-flow" in app_js
         assert b"species-size-bar" in app_js
         assert b"c_s " in app_js
@@ -1145,6 +1148,9 @@ def test_speciation_runs_show_species_and_each_parents_species(tmp_path) -> None
 
         points = get_json(f"{url}/api/runs/{speciation_run}/points?y=loss")
         assert points["species"] == [0, 0, 1, 1]
+        # build_run records population steps for genomes 1-3 only; genome 4 is
+        # archived with a species but is not a current member.
+        assert points["in_population"] == [True, True, True, False]
 
         ancestry = get_json(
             f"{url}/api/runs/{speciation_run}/genomes/4/ancestry?depth=5"
@@ -1176,6 +1182,42 @@ def test_species_lookup_is_empty_without_the_column(tmp_path: Path) -> None:
     with GenomeArchive.open_readonly(str(directory)) as reader:
         assert "species" not in reader.genome_columns
         assert reader.species_of([1, 2, 0]) == [None, None, None]
+
+
+def test_points_mark_population_membership_for_species_sizes(tmp_path: Path) -> None:
+    """Species chart points keep historical species and flag live members only.
+
+    A species capped at one can archive many assigned genomes; only the current
+    population members should count toward the active size.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    genomes = standard_genomes()
+    directory = tmp_path / "capped"
+    with GenomeArchive.create(str(directory)) as archive:
+        archive.set_run_info(
+            task="classification",
+            task_target="iris",
+            population_strategy="SteadyStateSpeciation",
+            speciation={"max_population_size": 2, "max_species_size": 1},
+        )
+        for insertion, genome in enumerate(genomes, start=1):
+            archive.add_genome(genome, insertion=insertion, species=0)
+        # Species 0 accepted everyone historically, then kept only genomes 3 and 4.
+        archive.record_population(step=1, population=genomes[:1])
+        archive.record_population(step=2, population=genomes[1:2])
+        archive.record_population(step=3, population=genomes[2:3])
+        archive.record_population(step=4, population=genomes[2:4])
+
+    registry = RunRegistry(run_directories=[str(directory)])
+    with serving(registry) as url:
+        points = get_json(f"{url}/api/runs/0/points?y=loss")
+        assert points["species"] == [0, 0, 0, 0]
+        assert points["in_population"] == [False, False, True, True]
+        genealogy = get_json(f"{url}/api/runs/0/genealogy?y=loss")
+        assert genealogy["points"]["in_population"] == [False, False, True, True]
 
 
 def test_compare_two_genomes(viewer_url: str) -> None:

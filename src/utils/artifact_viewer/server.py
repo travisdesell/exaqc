@@ -1531,7 +1531,8 @@ class ArtifactViewer:
         Returns:
             Parallel arrays: ``genome_number``, ``insertion``, ``y``,
             ``insert_type``, ``generated_by``, ``operator`` (the first generating
-            operator), ``crossover_type``, ``island`` and ``species``.
+            operator), ``crossover_type``, ``island``, ``species`` and
+            ``in_population``.
 
         Raises:
             KeyError: If there is no such run.

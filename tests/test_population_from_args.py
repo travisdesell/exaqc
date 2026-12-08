@@ -136,6 +136,16 @@ def test_from_args_builds_speciation_population() -> None:
     assert population.inter_species_parent_rate == 0.1
 
 
+def test_from_args_omitted_species_cap_follows_population() -> None:
+    """An unspecified species cap equals the global population capacity."""
+
+    population = PopulationStrategy.from_args(
+        speciation_args(max_population_size=4, max_species_size=None), compare
+    )
+
+    assert population.max_species_size == 4
+
+
 def test_from_args_rejects_unknown_strategy() -> None:
     """An unknown sub-command raises ``ValueError``."""
 
