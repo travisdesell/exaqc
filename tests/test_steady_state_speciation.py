@@ -243,6 +243,33 @@ def test_assignment_joins_compatible_and_creates_otherwise() -> None:
     assert len(pop.species_list) == 2
 
 
+def test_max_species_size_evicts_worst_within_species() -> None:
+    """Joining a full species drops its worst member, keeping the better one."""
+
+    pop = make_pop(
+        max_population_size=10,
+        max_species_size=1,
+        species_threshold=1.0,
+    )
+    first = MockGenome(1, [1], 0.5)
+    assert pop.insert_genome(first)
+    assert len(pop.species_list) == 1
+
+    # Fully compatible (δ=0); species is full, so the worse genome is removed.
+    better = MockGenome(2, [1], 0.4)
+    assert pop.insert_genome(better)
+    assert len(pop.species_list) == 1
+    assert {genome.genome_number for genome in pop._all_genomes()} == {2}
+    assert better.metadata["insert_type"] in {"inserted", "global_best"}
+
+    worse = MockGenome(3, [1], 0.9)
+    assert pop.insert_genome(worse)
+    assert len(pop.species_list) == 1
+    assert {genome.genome_number for genome in pop._all_genomes()} == {2}
+    assert worse.metadata["insert_type"] == "discarded"
+    assert worse.metadata.get("discard_reason") == "worse_than_species"
+
+
 def test_same_enabled_gates_are_duplicates_despite_disabled_history() -> None:
     """Enabled-gate duplicates replace or discard before the distance runs."""
 
@@ -483,12 +510,14 @@ def test_run_info_records_speciation_config() -> None:
 
     pop = make_pop(
         max_population_size=12,
+        max_species_size=7,
         species_threshold=0.4,
         inter_species_parent_rate=0.2,
     )
     info = pop.run_info()
     assert info["speciation"] == {
         "max_population_size": 12,
+        "max_species_size": 7,
         "species_threshold": 0.4,
         "c_s": 1.0,
         "c_q": 1.0,
@@ -666,11 +695,16 @@ def test_constructor_and_parser_bounds() -> None:
     assert args.c_q == 1.0
     assert args.c_c == 1.0
     assert args.max_population_size == 30
+    assert args.max_species_size == 30
 
     with pytest.raises(ValueError, match="c_q"):
         make_pop(c_q=-0.1)
     with pytest.raises(ValueError, match="max_population_size"):
         make_pop(max_population_size=0)
+    with pytest.raises(ValueError, match="max_species_size"):
+        make_pop(max_species_size=0)
+    with pytest.raises(ValueError, match="max_species_size"):
+        make_pop(max_population_size=5, max_species_size=6)
     with pytest.raises(ValueError, match="species_threshold"):
         make_pop(species_threshold=0.0)
     with pytest.raises(ValueError, match="inter_species_parent_rate"):

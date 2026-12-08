@@ -54,6 +54,7 @@ _SETTING_VARIABLES: tuple[str, ...] = (
     "EVAL_SEED",
     "USE_ONLY",
     "MAX_POPULATION_SIZE",
+    "MAX_SPECIES_SIZE",
     "SPECIES_THRESHOLD",
     "C_S",
     "C_Q",
@@ -94,8 +95,8 @@ def _job_command(
     environment: str,
     healthy_reward: str | None = None,
     settings: dict[str, str] | None = None,
-    c_q: str = "1",
-    c_c: str = "1",
+    c_q: str = "0",
+    c_c: str = "0",
 ) -> list[str]:
     """Runs the job script in dry-run mode and returns its search arguments.
 
@@ -120,9 +121,9 @@ def _job_command(
             environment,
             "6",
             "6",
-            f"exaqc_all_speciation_p30_t1.3_cs1_cq{c_q}_cc{c_c}_{environment}_1",
-            "30",
-            "1.3",
+            f"exaqc_all_speciation_p500_ss30_t3.0_cs1_cq{c_q}_cc{c_c}_{environment}_1",
+            "500",
+            "3.0",
             "1",
             c_q,
             c_c,
@@ -131,6 +132,7 @@ def _job_command(
         capture_output=True,
         text=True,
         env=_script_environment(
+            MAX_SPECIES_SIZE="30",
             **({} if healthy_reward is None else {"HEALTHY_REWARD": healthy_reward}),
             **(settings or {}),
         ),
@@ -175,11 +177,12 @@ def test_job_command_parses(environment: str) -> None:
 
     assert args.env == environment
     assert args.population_strategy == "steady_state_speciation"
-    assert args.max_population_size == 30
-    assert args.species_threshold == 1.3
+    assert args.max_population_size == 500
+    assert args.max_species_size == 30
+    assert args.species_threshold == 3.0
     assert args.c_s == 1.0
-    assert args.c_q == 1.0
-    assert args.c_c == 1.0
+    assert args.c_q == 0.0
+    assert args.c_c == 0.0
     assert args.inter_species_parent_rate == 0.1
     assert args.learning_rate == 0.0005
     assert args.entropy_coef == 0.015
@@ -268,7 +271,7 @@ def test_submit_names_encode_coefficients() -> None:
     for line in lines:
         argv = shlex.split(line)
         name = argv[argv.index("-J") + 1]
-        assert "speciation_p30_t1.3_cs1_cq0_cc1_walker2d" in name
+        assert "speciation_p500_ss30_t3.0_cs1_cq0_cc1_walker2d" in name
         position = next(
             index
             for index, value in enumerate(argv)
@@ -278,7 +281,7 @@ def test_submit_names_encode_coefficients() -> None:
             ["bash", str(JOB_SCRIPT), *argv[position + 1 :]],
             capture_output=True,
             text=True,
-            env=_script_environment(C_Q="0", C_C="1"),
+            env=_script_environment(C_Q="0", C_C="1", MAX_SPECIES_SIZE="30"),
         )
         assert built.returncode == 0, built.stderr
         command = shlex.split(built.stdout)
@@ -290,8 +293,9 @@ def test_submit_names_encode_coefficients() -> None:
             )
         assert parsed.c_q == 0.0
         assert parsed.c_c == 1.0
-        assert parsed.species_threshold == 1.3
-        assert parsed.max_population_size == 30
+        assert parsed.species_threshold == 3.0
+        assert parsed.max_population_size == 500
+        assert parsed.max_species_size == 30
         seen.add(name)
 
     assert len(seen) == 2

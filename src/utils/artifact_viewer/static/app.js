@@ -66,10 +66,11 @@
   /** Chart options that only restyle the chart, so changing them keeps the zoom. */
   const STYLE_ONLY_OPTIONS = new Set(["mode", "highlightLineage", "islandFocus", "speciesFocus"]);
 
-  /** Why the seed genome, a parent of every initial genome, has no page of its own. */
+  /** Why the seed genome is special among parents of the first real genomes. */
   const SEED_EXPLANATION =
     "The seed genome: the empty starting circuit every initial genome was mutated from. " +
-    "It is never evaluated, so it has no fitness and is not stored in the archive.";
+    "It is never evaluated (no fitness). Newer runs stub-archive it so parent links resolve; " +
+    "older runs left it out of the archive.";
 
   /**
    * Height of the run page's genome chart: whatever is left of the window below
@@ -1437,7 +1438,14 @@
       links: null,
       summary: run,
       // parents that aren't in the archive: the seed genome
-      seeds: new Set(run.unarchived_parents || []),
+      seeds: new Set(
+        [
+          ...(run.unarchived_parents || []),
+          ...(run.seed_genome_number === null || run.seed_genome_number === undefined
+            ? []
+            : [run.seed_genome_number]),
+        ]
+      ),
     };
 
     // What a genome can be plotted or summarized by: its fitness, its circuit
@@ -1913,7 +1921,9 @@
               "focus",
               select(
                 [
-                  ...(islandCount <= CATEGORICAL_SLOTS - 1 ? [["each", "each island"]] : []),
+                  // Always offer "all": each island its own color, with overflow
+                  // past CATEGORICAL_SLOTS lumped as "other islands".
+                  ["each", "all islands"],
                   ["selected", "selected genome's island"],
                   ...run.filter_options.island.map((island) => [String(island), `island ${island}`]),
                 ],
@@ -1934,7 +1944,10 @@
               "focus",
               select(
                 [
-                  ...(speciesCount <= CATEGORICAL_SLOTS - 1 ? [["each", "each species"]] : []),
+                  // Always offer "all": each species its own color, with overflow
+                  // past CATEGORICAL_SLOTS lumped as "other species". Without this,
+                  // large speciation runs only offered a single focus species.
+                  ["each", "all species"],
                   ["selected", "selected genome's species"],
                   ...run.filter_options.species.map((id) => [String(id), `species ${id}`]),
                 ],

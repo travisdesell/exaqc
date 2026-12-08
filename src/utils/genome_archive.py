@@ -2077,9 +2077,10 @@ class GenomeArchive:
     def unarchived_parents(self) -> list[int]:
         """Returns the parents of stored genomes that are not stored themselves.
 
-        In a run this is the seed genome (genome 1): the empty circuit the
-        initial genomes are mutated from, which is never evaluated and so is
-        never stored.
+        Older runs left the seed genome (the empty circuit initial genomes are
+        mutated from) out of the archive even though children point at it.
+        New runs stub-archive that seed, so this list is usually empty for them;
+        ``seed_genome_number`` in ``run_info`` still names it.
 
         Returns:
             Those parents' genome numbers, sorted.

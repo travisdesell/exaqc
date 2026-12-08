@@ -27,7 +27,7 @@
 #
 # Optional search settings (same names as scripts/exaqc_rl_job.sh):
 # HEALTHY_REWARD, EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY, NUMBER_GENOMES,
-# EVAL_SEED, USE_ONLY, DRY_RUN.
+# EVAL_SEED, USE_ONLY, DRY_RUN, MAX_SPECIES_SIZE.
 #
 #SBATCH -J exaqc_speciation_rl
 #SBATCH -t 1-00:00:00
@@ -50,6 +50,11 @@ log() {
 
 #: Where each run's genome archive is written. ARCHIVE_DIR overrides it.
 ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
+
+#: Max genomes in any one species; a join into a full niche drops that
+#: species' worst member. Global capacity is the positional
+#: max_population_size argument (submit default 500). Species count is uncapped.
+MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-30}
 
 #: The environments whose reward carries an "alive" bonus, and so accept
 #: --healthy_reward. Mirrors
@@ -83,7 +88,18 @@ INTER_SPECIES_PARENT_RATE=${10:-0.1}
 
 OUT_DIR="${ARCHIVE_DIR}/${RUN_NAME}"
 
-log "received ${RUN_NAME}: env=${ENVIRONMENT} qubits=${INPUT_QUBITS}/${OUTPUT_QUBITS} P=${MAX_POPULATION_SIZE} T=${SPECIES_THRESHOLD} c_s=${C_S} c_q=${C_Q} c_c=${C_C} inter=${INTER_SPECIES_PARENT_RATE}"
+case "$MAX_SPECIES_SIZE" in
+    '' | *[!0-9]* | 0)
+        echo "error: MAX_SPECIES_SIZE must be a positive integer, but found: $MAX_SPECIES_SIZE" >&2
+        exit 2
+        ;;
+esac
+if [ "$MAX_SPECIES_SIZE" -gt "$MAX_POPULATION_SIZE" ]; then
+    echo "error: MAX_SPECIES_SIZE ($MAX_SPECIES_SIZE) must be <= max_population_size ($MAX_POPULATION_SIZE)" >&2
+    exit 2
+fi
+
+log "received ${RUN_NAME}: env=${ENVIRONMENT} qubits=${INPUT_QUBITS}/${OUTPUT_QUBITS} P=${MAX_POPULATION_SIZE} S=${MAX_SPECIES_SIZE} T=${SPECIES_THRESHOLD} c_s=${C_S} c_q=${C_Q} c_c=${C_C} inter=${INTER_SPECIES_PARENT_RATE}"
 log "archive ${OUT_DIR}"
 
 HEALTHY_REWARD_ARGUMENTS=()
@@ -193,6 +209,7 @@ COMMAND=(
     --shared_file_system
     steady_state_speciation
     --max_population_size "$MAX_POPULATION_SIZE"
+    --max_species_size "$MAX_SPECIES_SIZE"
     --species_threshold "$SPECIES_THRESHOLD"
     --c_s "$C_S"
     --c_q "$C_Q"
@@ -208,7 +225,18 @@ fi
 
 export PMIX_MCA_psec="^munge"
 
+# Tigris CPU nodes: a CUDA build of torch still calls cuInit via autograd and
+# can segfault when no GPU is usable. Hide devices from every rank before
+# Python starts. Prefer a CPU torch wheel in ~/envs/exaqc (see TIGRIS.md).
+export CUDA_VISIBLE_DEVICES=
+export HIP_VISIBLE_DEVICES=
+export NVIDIA_VISIBLE_DEVICES=
+
 log "loading openmpi /ttqroyz"
+# sbatch copies the submitter's environment, and #SBATCH uses bash -l, so
+# openmpi may already be loaded (interactive spack load or a leftover module).
+# spack refuses a second load; clear first, then pin /ttqroyz.
+spack unload -a >/dev/null 2>&1 || true
 spack load openmpi /ttqroyz
 log "openmpi loaded"
 
@@ -216,7 +244,7 @@ log "activating /home/os9660/envs/exaqc"
 source /home/os9660/envs/exaqc/bin/activate
 log "virtualenv activated"
 
-log "starting search"
+log "starting search (CUDA_VISIBLE_DEVICES='${CUDA_VISIBLE_DEVICES}')"
 set +e
 srun "${COMMAND[@]}"
 status=$?

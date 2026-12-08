@@ -1384,10 +1384,11 @@ class ArtifactViewer:
             The run's summary plus its fitness keys, everything its genomes can
             be charted by (with the shorter ``primary_metrics`` to offer first),
             the values they can be filtered by, the ``unarchived_parents``
-            (parents of stored genomes that are not stored themselves, i.e. the
-            seed genome), the ``island_topology`` an island search recorded
-            (``None`` otherwise), the ``speciation`` config a speciation search
-            recorded (``None`` otherwise), ``inheritance`` (``mode`` and
+            (parents of stored genomes that are not stored themselves — the seed
+            on older runs), ``seed_genome_number`` from ``run_info`` when present,
+            the ``island_topology`` an island search recorded (``None``
+            otherwise), the ``speciation`` config a speciation search recorded
+            (``None`` otherwise), ``inheritance`` (``mode`` and
             ``species_distance``; missing records are Lamarckian), and whether it recorded a search
             history. An archive that cannot be read fully is reported under
             ``error``, with those fields empty.
@@ -1405,6 +1406,7 @@ class ArtifactViewer:
                 "primary_metrics": [],
                 "filter_options": {},
                 "unarchived_parents": [],
+                "seed_genome_number": None,
                 "island_topology": None,
                 "speciation": None,
                 "inheritance": {"mode": "lamarckian", "species_distance": "retained_genome"},
@@ -1418,6 +1420,7 @@ class ArtifactViewer:
                 payload["filter_options"] = reader.filter_options()
                 payload["unarchived_parents"] = reader.unarchived_parents()
                 info = reader.run_info()
+                payload["seed_genome_number"] = info.get("seed_genome_number")
                 payload["island_topology"] = info.get("island_topology")
                 payload["speciation"] = info.get("speciation")
                 payload["inheritance"] = inheritance_from_run_info(info)

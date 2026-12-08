@@ -169,6 +169,7 @@ class PopulationStrategy(ABC):
                 c_q=args.c_q,
                 c_c=args.c_c,
                 inter_species_parent_rate=args.inter_species_parent_rate,
+                max_species_size=args.max_species_size,
             )
 
         raise ValueError(

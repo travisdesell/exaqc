@@ -186,7 +186,9 @@ def test_run_info_is_recorded_when_the_search_starts() -> None:
     """The archive learns the task, target and strategy of the run."""
 
     archive = MagicMock()
-    build_search(SteadyStatePopulation(max_population_size=4, compare=compare), archive)
+    search = build_search(
+        SteadyStatePopulation(max_population_size=4, compare=compare), archive
+    )
 
     archive.set_run_info.assert_called_once()
     info = archive.set_run_info.call_args.kwargs
@@ -211,6 +213,18 @@ def test_run_info_is_recorded_when_the_search_starts() -> None:
 
     # a single population has no islands to describe
     assert "island_topology" not in info
+
+    # unevaluated seed is stub-archived so parent links resolve
+    archive.add_genome.assert_called_once()
+    seed_call = archive.add_genome.call_args
+    assert seed_call.args[0] is search.initial_genome
+    assert seed_call.kwargs == {
+        "insertion": 0,
+        "island": None,
+        "species": None,
+        "learned_checkpoint": None,
+    }
+    assert search.initial_genome.metadata["insert_type"] == "seed"
 
 
 def test_island_topology_is_recorded_when_the_search_starts() -> None:
@@ -294,6 +308,7 @@ def test_inserted_genomes_are_archived_in_insertion_order() -> None:
     search = build_search(
         SteadyStatePopulation(max_population_size=4, compare=compare), archive
     )
+    archive.reset_mock()
 
     genomes = [
         FakeGenome(1, loss=0.5, target_metric=0.5),
@@ -460,7 +475,13 @@ def test_generated_genomes_record_when_and_under_what_island_status_they_were_br
     search.objective = objective
     search.run_for(10)
 
-    for recorded in archive.add_genome.call_args_list:
+    evaluated = [
+        recorded
+        for recorded in archive.add_genome.call_args_list
+        if recorded.kwargs["insertion"] > 0
+    ]
+    assert len(evaluated) == 10
+    for recorded in evaluated:
         genome, insertion = recorded.args[0], recorded.kwargs["insertion"]
         metadata = genome.metadata
         # evaluated serially, so each genome is inserted right after it is generated
@@ -484,6 +505,7 @@ def test_island_genomes_are_archived_with_their_island() -> None:
     archive = MagicMock()
     population = SteadyStateIslands(n_islands=2, max_island_size=3, compare=compare)
     search = build_search(population, archive)
+    archive.reset_mock()
 
     genomes = [
         FakeGenome(number, loss=float(number), target_metric=0.0)
@@ -509,6 +531,7 @@ def test_speciation_genomes_are_archived_with_their_species() -> None:
     archive = MagicMock()
     population = SteadyStateSpeciation(max_population_size=4, compare=compare)
     search = build_search(population, archive)
+    archive.reset_mock()
 
     genomes = [
         FakeGenome(number, loss=float(number), target_metric=0.0)

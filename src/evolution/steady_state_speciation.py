@@ -6,9 +6,12 @@ weighted structural, quantum-angle, and classical encoder/decoder terms.
 Disabled gates are ignored. Duplicate identity matches steady state and
 islands: two genomes with the same enabled innovation IDs compete for one
 slot (better fitness wins) before the distance is consulted. Species are
-examined in cyclic order from a rotating assignment cursor. Parents are drawn
-round-robin within species, with a small inter-species rate. Capacity is
-global. This strategy does not subclass or modify islands.
+examined in cyclic order from a rotating assignment cursor. A species that is
+already at ``max_species_size`` still accepts a join, then drops its worst
+member; the number of species is not capped. Parents are drawn round-robin
+within species, with a small inter-species rate. Global capacity is
+``max_population_size`` (existing eviction policy). This strategy does not
+subclass or modify islands.
 """
 
 from __future__ import annotations
@@ -78,6 +81,16 @@ class SteadyStateSpeciation(PopulationStrategy):
             help="Maximum number of genomes retained across all species.",
         )
         parser.add_argument(
+            "--max_species_size",
+            type=int,
+            default=30,
+            help=(
+                "Maximum genomes retained in any one species. Joining a full "
+                "species removes its worst member. There is no cap on the "
+                "number of live species."
+            ),
+        )
+        parser.add_argument(
             "--species_threshold",
             type=float,
             default=0.5,
@@ -124,12 +137,14 @@ class SteadyStateSpeciation(PopulationStrategy):
         c_q: float = 1.0,
         c_c: float = 1.0,
         inter_species_parent_rate: float = 0.1,
+        max_species_size: int = 30,
         rng_seed: int | None = None,
     ) -> None:
-        """Creates a speciation population with global capacity.
+        """Creates a speciation population with global and per-species capacity.
 
         Disk output is owned by the search's ``GenomeArchive``; this strategy
-        only selects, ranks, and partitions genomes.
+        only selects, ranks, and partitions genomes. The number of live species
+        is not capped.
 
         Args:
             max_population_size: Maximum retained genomes across all species.
@@ -142,6 +157,7 @@ class SteadyStateSpeciation(PopulationStrategy):
             c_c: Coefficient on the classical encoder and decoder distance.
             inter_species_parent_rate: Probability a multi-parent request mixes
                 species, when that path is eligible.
+            max_species_size: Maximum retained genomes in any one species.
             rng_seed: Seed for shuffle and parent draws; ``None`` is unseeded.
 
         Raises:
@@ -151,6 +167,13 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         if max_population_size < 1:
             raise ValueError("max_population_size must be >= 1")
+        if max_species_size < 1:
+            raise ValueError("max_species_size must be >= 1")
+        if max_species_size > max_population_size:
+            raise ValueError(
+                "max_species_size must be <= max_population_size "
+                f"({max_species_size} > {max_population_size})"
+            )
         if not math.isfinite(species_threshold) or species_threshold <= 0.0:
             raise ValueError("species_threshold must be a finite number > 0")
         for name, coefficient in (
@@ -169,6 +192,7 @@ class SteadyStateSpeciation(PopulationStrategy):
             raise ValueError("inter_species_parent_rate must be in [0, 1]")
 
         self.max_population_size = max_population_size
+        self.max_species_size = max_species_size
         self.compare = compare
         self.species_threshold = species_threshold
         self.c_s = float(c_s)
@@ -253,6 +277,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         return {
             "speciation": {
                 "max_population_size": self.max_population_size,
+                "max_species_size": self.max_species_size,
                 "species_threshold": self.species_threshold,
                 "c_s": self.c_s,
                 "c_q": self.c_q,
@@ -351,15 +376,17 @@ class SteadyStateSpeciation(PopulationStrategy):
         return parents, {"crossover_type": "intra"}
 
     def insert_genome(self, genome: CircuitGenome, **kwargs: object) -> bool:
-        """Assigns ``genome`` to a species and enforces global capacity.
+        """Assigns ``genome`` to a species and enforces capacity limits.
 
         A genome whose enabled innovation IDs match one already held
         (:meth:`~src.circuits.circuit.CircuitGenome.has_same_gates`) replaces
         it only if its fitness is better; otherwise it is discarded. That is
-        the same duplicate rule as steady state and islands. An inserted genome
-        that falls past capacity is discarded straight away. Every evaluated
-        genome is recorded (``True``), discarded ones included, matching the
-        steady-state contract.
+        the same duplicate rule as steady state and islands. After assignment,
+        a species above ``max_species_size`` drops its worst member (which may
+        be the newcomer). An inserted genome that still pushes the global
+        population past ``max_population_size`` is subject to the global
+        eviction policy. Every evaluated genome is recorded (``True``),
+        discarded ones included, matching the steady-state contract.
 
         ``current_genome_number`` in ``kwargs`` is accepted and ignored.
 
@@ -385,7 +412,17 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         species, action, distance = self._assign(genome)
         retained = True
-        if len(self._all_genomes()) > self.max_population_size:
+        if len(species.genomes) > self.max_species_size:
+            retained = self._evict_from_species(species, genome)
+            if not retained:
+                action = "discarded"
+                lost_to = (
+                    min(species.genomes, key=cmp_to_key(self.compare)).genome_number
+                    if species.genomes
+                    else None
+                )
+                mark_discarded(genome, "worse_than_species", lost_to)
+        if retained and len(self._all_genomes()) > self.max_population_size:
             retained = self._evict(genome)
             if not retained:
                 action = "discarded"
@@ -532,12 +569,35 @@ class SteadyStateSpeciation(PopulationStrategy):
         genome.metadata["species_id"] = species.species_id
         return species
 
+    def _join_species(
+        self, species: Species, genome: CircuitGenome, start: int
+    ) -> None:
+        """Adds ``genome`` to ``species`` and advances the assignment cursor.
+
+        Args:
+            species: Species that accepts the genome.
+            genome: Candidate to retain in ``species``.
+            start: Assignment cursor index used for this attempt.
+
+        Returns:
+            None. Mutates species membership, ``genome.metadata``, and
+            ``assignment_species``.
+        """
+
+        species.genomes.append(genome)
+        species.recompute_latest()
+        genome.metadata["species_id"] = species.species_id
+        self.assignment_species = (start + 1) % len(self.species_list)
+
     def _assign(self, genome: CircuitGenome) -> tuple[Species, str, float | None]:
         """Joins the first compatible species in cyclic order, or creates one.
 
         Species are examined from ``assignment_species`` onward. After the
         attempt, that cursor advances by one slot so no species keeps a
         permanent first-look advantage. Join uses a non-strict threshold.
+        Overflow past ``max_species_size`` is handled after assignment by
+        dropping the worst member of that species. The number of live species
+        is not capped.
 
         Args:
             genome: Candidate that is not an enabled-gate duplicate.
@@ -561,14 +621,34 @@ class SteadyStateSpeciation(PopulationStrategy):
                 self.c_c,
             )
             if distance <= self.species_threshold:
-                species.genomes.append(genome)
-                species.recompute_latest()
-                genome.metadata["species_id"] = species.species_id
-                self.assignment_species = (start + 1) % len(self.species_list)
+                self._join_species(species, genome, start)
                 return species, "joined", distance
         created = self._new_species(genome)
         self.assignment_species = (start + 1) % len(self.species_list)
         return created, "created", None
+
+    def _evict_from_species(
+        self, species: Species, candidate: CircuitGenome
+    ) -> bool:
+        """Removes the worst member so ``species`` fits ``max_species_size``.
+
+        Args:
+            species: Species that just grew past the per-species cap.
+            candidate: Genome that was just assigned to ``species``.
+
+        Returns:
+            True if ``candidate`` is still retained in ``species``.
+        """
+
+        while len(species.genomes) > self.max_species_size:
+            ordered = sorted(
+                species.genomes, key=cmp_to_key(self._eviction_compare)
+            )
+            victim = ordered[-1]
+            self._remove_member(victim)
+            if victim is candidate:
+                return False
+        return candidate in species.genomes
 
     def _new_species(self, genome: CircuitGenome) -> Species:
         """Creates a species whose first member is ``genome``.

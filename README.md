@@ -398,24 +398,27 @@ resident; worse is discarded). Disabled genes do not affect that check. The
 distance is taken from the parameters the population retained: learned weights
 under `lamarckian`, birth weights under `baldwinian`.
 Parents are drawn round-robin within a species, with a
-small chance of inter-species crossover. Capacity is enforced globally (worst
-non-singleton members are preferred for eviction). Species membership is stored
-on each genome as `metadata["species_id"]`; the search archive indexes that as
-the summary `species` column (alongside `island` for island searches) so the
-dashboard and MCP can filter and color by species the same way they do for
-islands. The archive's `run_info` records a `speciation` object with
-`max_population_size`, `species_threshold`, `c_s`, `c_q`, `c_c`,
-and `inter_species_parent_rate`. Parent-selection metadata uses
-`crossover_type` values `mutation`, `intra`, and `inter` (islands instead use
-`intra-island` / `inter-island`). The local run scripts accept
-`POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`); a breast-cancer
-wrapper that also exercises this strategy alongside the others is
-[`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
+small chance of inter-species crossover. Each species holds at most
+`--max_species_size` genomes (joining a full niche drops that species' worst
+member); global capacity is `--max_population_size` (worst non-singleton
+members are preferred for eviction). The number of live species is not capped.
+Species membership is stored on each genome as `metadata["species_id"]`; the
+search archive indexes that as the summary `species` column (alongside `island`
+for island searches) so the dashboard and MCP can filter and color by species
+the same way they do for islands. The archive's `run_info` records a
+`speciation` object with `max_population_size`, `max_species_size`,
+`species_threshold`, `c_s`, `c_q`, `c_c`, and `inter_species_parent_rate`.
+Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
+`inter` (islands instead use `intra-island` / `inter-island`). The local run
+scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
+a breast-cancer wrapper that also exercises this strategy alongside the others
+is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 (`GENOMES`, `POP_SIZE`, `SPECIES_THRESHOLD`).
 
 | Argument | Default | Description |
 |---|---|---|
 | `--max_population_size` | `30` | Genomes retained across all species |
+| `--max_species_size` | `30` | Max genomes in any one species; full niches drop their worst member (species count uncapped) |
 | `--species_threshold` | `0.5` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
 | `--c_s` | `1.0` | Coefficient on the structural distance |
 | `--c_q` | `1.0` | Coefficient on the quantum angular distance |
@@ -433,8 +436,9 @@ wrapper that also exercises this strategy alongside the others is
 - **`steady_state_speciation` protects structural niches** inside one
   population: dissimilar circuits can survive together even when a single
   fitness ranking would wipe them. Raise `--species_threshold` to form fewer,
-  broader species; lower it for more, tighter niches. Keep
-  `--max_population_size` in the same range as a steady-state run.
+  broader species; lower it for more, tighter niches. Cap each niche with
+  `--max_species_size` and the whole population with `--max_population_size`
+  (RL speciation jobs default to 30 per species and 500 global).
 - **Total capacity for islands is `n_islands × max_island_size`.** Keep that in
   the same range as a steady-state population you would otherwise use.
 - **`--topology` trades diversity against spread.** A sparse topology like
@@ -776,9 +780,10 @@ However many genomes a run evaluates, its directory holds the same files:
 
 Every evaluated genome is recorded, including those discarded as duplicates of a
 better genome. Genome 1, the empty seed circuit every initial genome is mutated
-from, is not: it is never evaluated, so it has no fitness and does not
-count towards `--number_genomes` (the viewer labels it as the seed wherever it
-appears as a parent).
+from, is never evaluated (no fitness) and does not count towards
+`--number_genomes`, but newer runs **stub-archive** it so parent links resolve;
+the viewer still labels it as the seed wherever it appears as a parent. Older
+archives may omit the seed row entirely.
 
 Runs no longer write `best_fitness.*` / `best_target_metric.*` files beside the
 archive. The best genomes are shown in the dashboard (which can download any
@@ -1168,22 +1173,26 @@ defaults follow the Walker2d islands runs
 --eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1 --log_every 1
 --improvement_cutoff 5 --train_vs_validation_bias 0.0 -qim u3 -qom probs
 --mutation_strategy uniform 1 3 --parent_strategy uniform 2 5`). The genome
-budget is `10000` rather than those runs' `50000`. Population defaults are 30 genomes
-and threshold `1.3`, with `c_s = c_q = c_c = 1`. Jobs use Slurm account
-`examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`, and
-activate `/home/os9660/envs/exaqc`. `c_q` and `c_c` are part of the archive
-name, so two calibration cells do not resume each other.
+budget is `10000` rather than those runs' `50000`. Population defaults are 500
+genomes with at most 30 genomes per species (species count uncapped), threshold
+`3.0`, and the full three-term distance
+`c_s = 1`, `c_q = 0.4`, `c_c = 0.3` (structure full weight; quantum/classical
+active). Jobs use Slurm account `examm-rnn` on partition `tigris`, write under
+`/home/os9660/exaqc`, and activate `/home/os9660/envs/exaqc`. Capacity,
+per-species size, threshold and weights are part of the archive name, so two
+calibration cells do not resume each other.
 
 ```
 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
-C_Q=0 C_C=0 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq0cc0 walker2d 6 6
+C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 ```
 
 | Variable | Default | Description |
 |---|---|---|
-| `MAX_POPULATION_SIZE` | `30` | `--max_population_size` |
-| `SPECIES_THRESHOLD` | `1.3` | `--species_threshold` (must be `> 0`) |
-| `C_S` / `C_Q` / `C_C` | `1` / `1` / `1` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
+| `MAX_POPULATION_SIZE` | `500` | `--max_population_size` |
+| `MAX_SPECIES_SIZE` | `30` | `--max_species_size`; max genomes per species; full niches drop their worst (species count uncapped) |
+| `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (must be `> 0`) |
+| `C_S` / `C_Q` / `C_C` | `1` / `0.4` / `0.3` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
 | `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |

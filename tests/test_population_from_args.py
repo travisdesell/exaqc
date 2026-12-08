@@ -91,6 +91,7 @@ def speciation_args(**overrides: Any) -> Namespace:
     values = {
         "population_strategy": "steady_state_speciation",
         "max_population_size": 8,
+        "max_species_size": 4,
         "species_threshold": 0.6,
         "c_s": 1.0,
         "c_q": 1.0,
@@ -127,6 +128,7 @@ def test_from_args_builds_speciation_population() -> None:
 
     assert isinstance(population, SteadyStateSpeciation)
     assert population.max_population_size == 8
+    assert population.max_species_size == 4
     assert population.species_threshold == 0.6
     assert population.c_s == 1.0
     assert population.c_q == 1.0

@@ -359,7 +359,7 @@ class EXAQC:
                 command_line=" ".join(sys.argv),
                 start_time=time.time(),
                 # the empty circuit the initial genomes are mutated from; it is
-                # never evaluated, so it is never stored in the archive
+                # never evaluated, but is stub-archived so parent links resolve
                 seed_genome_number=self.initial_genome.genome_number,
                 # how operators were drawn, so the rates a run's genomes record
                 # can be compared against what the search was configured to do
@@ -380,6 +380,17 @@ class EXAQC:
                     "mode": self.inheritance_mode,
                     "species_distance": "retained_genome",
                 },
+            )
+            # Stub-archive the unevaluated seed so genealogy / parent links that
+            # point at it resolve. It is not inserted into the population and
+            # does not count toward number_genomes.
+            self.initial_genome.metadata["insert_type"] = "seed"
+            self.archive.add_genome(
+                self.initial_genome,
+                insertion=0,
+                island=None,
+                species=None,
+                learned_checkpoint=None,
             )
 
     def validate_mutation_strategy(self, mutation_strategy: list[str]):
@@ -717,7 +728,9 @@ class EXAQC:
             child = None
             valid = False
             while not valid:
-                metadata = {}
+                # Breeding mode for the archive/dashboard: init children are
+                # mutated from the unevaluated seed (same field crossover paths use).
+                metadata = {"crossover_type": "mutation"}
                 child = self.mutate(self.initial_genome, metadata, mutation_count)
 
                 valid = child.is_valid()
@@ -981,7 +994,8 @@ class EXAQC:
 
         Genomes are counted as they are evaluated, as the MPI master counts
         them, so the seed genome the search starts from (which uses up genome
-        number 1 but is never evaluated) does not count towards the total.
+        number 1, is stub-archived, but is never evaluated) does not count
+        towards the total.
 
         Args:
             number_genomes: how many genomes to generate, evaluate and insert.

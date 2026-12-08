@@ -9,21 +9,23 @@
 #
 #   sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
 #
-# Calibrate c_q and c_c by resubmitting with those variables and a new tag.
-# Both land in the archive name, so the cells do not resume one another:
+# Override c_s / c_q / c_c by resubmitting with those variables and a new tag.
+# Weights land in the archive name, so cells do not resume one another:
 #
-#   C_Q=0 C_C=0 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq0cc0 walker2d 6 6
-#   C_Q=1 C_C=0 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq1cc0 walker2d 6 6
-#   C_Q=0 C_C=1 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq0cc1 walker2d 6 6
-#   C_Q=1 C_C=1 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq1cc1 walker2d 6 6
+#   C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 #
-# Defaults: population 30, threshold 1.3, c_s = c_q = c_c = 1.
+# Defaults: global population 500, at most 30 genomes per species (species
+# count uncapped), threshold 3.0, and the full three-term distance
+# c_s=1, c_q=0.4, c_c=0.3 (structure full weight; quantum/classical active).
 # The trainer settings live in scripts/exaqc_speciation_rl_job.sh.
 #
 # Environment variables:
-#   MAX_POPULATION_SIZE       genomes retained across species (default 30)
-#   SPECIES_THRESHOLD         join when delta <= this (default 1.3, must be > 0)
-#   C_S / C_Q / C_C           distance weights (default 1, each >= 0)
+#   MAX_POPULATION_SIZE       genomes retained across species (default 500)
+#   MAX_SPECIES_SIZE          max genomes in any one species (default 30;
+#                             joining a full niche drops its worst member;
+#                             exported to the job script)
+#   SPECIES_THRESHOLD         join when delta <= this (default 3.0, must be > 0)
+#   C_S / C_Q / C_C           distance weights (default 1 / 0.4 / 0.3, each >= 0)
 #   INTER_SPECIES_PARENT_RATE fraction of multi-parent draws that mix species
 #                             (default 0.1, in [0, 1])
 #   EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY, NUMBER_GENOMES, EVAL_SEED, USE_ONLY,
@@ -43,11 +45,13 @@ LOG_DIR=${LOG_DIR:-/home/os9660/exaqc/logs/exaqc_test}
 ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 export ARCHIVE_DIR
 
-MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
-SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-1.3}
+MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-500}
+MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-30}
+export MAX_SPECIES_SIZE
+SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-3.0}
 C_S=${C_S:-1}
-C_Q=${C_Q:-1}
-C_C=${C_C:-1}
+C_Q=${C_Q:-0.4}
+C_C=${C_C:-0.3}
 INTER_SPECIES_PARENT_RATE=${INTER_SPECIES_PARENT_RATE:-0.1}
 
 ENVIRONMENTS="cartpole acrobot mountaincar mountaincar_continuous frozenlake pendulum hopper walker2d halfcheetah ant humanoid"
@@ -65,13 +69,13 @@ usage: sh scripts/submit_exaqc_speciation_rl_jobs.sh <min_run> <max_run> <tag> <
 
 examples:
   sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
-  C_Q=0 C_C=1 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 cq0cc1 walker2d 6 6
+  C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 
 environment variables (all optional; see the comments at the top of this script):
-  MAX_POPULATION_SIZE, SPECIES_THRESHOLD, C_S, C_Q, C_C, INTER_SPECIES_PARENT_RATE,
-  EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY, NUMBER_GENOMES, EVAL_SEED, USE_ONLY,
-  HEALTHY_REWARD, TIME_LIMIT, DRY_RUN, ARCHIVE_DIR, LOG_DIR, SLURM_ACCOUNT,
-  SLURM_PARTITION
+  MAX_POPULATION_SIZE, MAX_SPECIES_SIZE, SPECIES_THRESHOLD, C_S, C_Q, C_C,
+  INTER_SPECIES_PARENT_RATE, EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY,
+  NUMBER_GENOMES, EVAL_SEED, USE_ONLY, HEALTHY_REWARD, TIME_LIMIT, DRY_RUN,
+  ARCHIVE_DIR, LOG_DIR, SLURM_ACCOUNT, SLURM_PARTITION
 USAGE
     exit 2
 }
@@ -167,6 +171,12 @@ is_whole_number "$OUTPUT_QUBITS" && [ "$OUTPUT_QUBITS" -gt 0 ] ||
 is_whole_number "$MAX_POPULATION_SIZE" && [ "$MAX_POPULATION_SIZE" -gt 0 ] ||
     die "MAX_POPULATION_SIZE must be a positive integer, but found: $MAX_POPULATION_SIZE"
 
+is_whole_number "$MAX_SPECIES_SIZE" && [ "$MAX_SPECIES_SIZE" -gt 0 ] ||
+    die "MAX_SPECIES_SIZE must be a positive integer, but found: $MAX_SPECIES_SIZE"
+
+[ "$MAX_SPECIES_SIZE" -le "$MAX_POPULATION_SIZE" ] ||
+    die "MAX_SPECIES_SIZE ($MAX_SPECIES_SIZE) must be <= MAX_POPULATION_SIZE ($MAX_POPULATION_SIZE)"
+
 require_positive_decimal SPECIES_THRESHOLD "$SPECIES_THRESHOLD"
 require_nonnegative_decimal C_S "$C_S"
 require_nonnegative_decimal C_Q "$C_Q"
@@ -229,7 +239,7 @@ JOB_SCRIPT="$SCRIPT_DIR/exaqc_speciation_rl_job.sh"
     die "the job script is missing: $JOB_SCRIPT"
 
 log "arguments ok: runs ${MIN_RUN}-${MAX_RUN} tag=${TAG} env=${ENVIRONMENT} qubits=${INPUT_QUBITS}/${OUTPUT_QUBITS}"
-log "speciation: P=${MAX_POPULATION_SIZE} T=${SPECIES_THRESHOLD} c_s=${C_S} c_q=${C_Q} c_c=${C_C} inter=${INTER_SPECIES_PARENT_RATE}"
+log "speciation: P=${MAX_POPULATION_SIZE} S=${MAX_SPECIES_SIZE} T=${SPECIES_THRESHOLD} c_s=${C_S} c_q=${C_Q} c_c=${C_C} inter=${INTER_SPECIES_PARENT_RATE}"
 log "archives=${ARCHIVE_DIR} logs=${LOG_DIR} job=${JOB_SCRIPT}"
 
 if [ -z "${DRY_RUN:-}" ]; then
@@ -241,8 +251,9 @@ else
     log "dry-run: printing sbatch lines, not submitting"
 fi
 
-# c_q and c_c are part of the name so a calibration cell cannot resume another.
-RUN_TAG="speciation_p${MAX_POPULATION_SIZE}_t${SPECIES_THRESHOLD}_cs${C_S}_cq${C_Q}_cc${C_C}"
+# Capacity, per-species size, threshold and weights are part of the name so a
+# calibration cell cannot resume another.
+RUN_TAG="speciation_p${MAX_POPULATION_SIZE}_ss${MAX_SPECIES_SIZE}_t${SPECIES_THRESHOLD}_cs${C_S}_cq${C_Q}_cc${C_C}"
 
 run=$MIN_RUN
 while [ "$run" -le "$MAX_RUN" ]; do
