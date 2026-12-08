@@ -54,6 +54,49 @@ def mark_discarded(
 
 
 class PopulationStrategy(ABC):
+    def note_removed(
+        self, genome: CircuitGenome, reason: str, lost_to: int | None = None
+    ) -> None:
+        """Records a genome that just left the retained population.
+
+        The newcomer is archived with its own insert outcome. A genome that was
+        already archived and is later evicted or replaced must be reported here
+        so the archive can stop counting it as inserted.
+
+        Args:
+            genome: The genome removed from the retained population.
+            reason: One of :data:`DISCARD_REASONS`.
+            lost_to: The genome it lost to, when there is one.
+
+        Returns:
+            None. Marks ``genome`` discarded and queues it for the archive.
+        """
+
+        mark_discarded(genome, reason, lost_to)
+        pending = getattr(self, "_removed_from_population", None)
+        if pending is None:
+            pending = []
+            self._removed_from_population = pending
+        pending.append(
+            (
+                int(genome.genome_number),
+                reason,
+                None if lost_to is None else int(lost_to),
+            )
+        )
+
+    def take_removed(self) -> list[tuple[int, str, int | None]]:
+        """Returns and clears genomes removed from the population this insert.
+
+        Returns:
+            ``(genome_number, discard_reason, lost_to)`` for each removal since
+            the previous call.
+        """
+
+        pending = getattr(self, "_removed_from_population", None) or []
+        self._removed_from_population = []
+        return list(pending)
+
 
     @staticmethod
     def initialize_parser(parser: argparse.ArgumentParser) -> None:

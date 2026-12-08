@@ -918,6 +918,11 @@ class EXAQC:
             recorded = self.population.insert_genome(
                 genome, current_genome_number=self.genome_number
             )
+            removed = (
+                self.population.take_removed()
+                if hasattr(self.population, "take_removed")
+                else []
+            )
         self.inserted_genomes += 1
 
         if recorded is False:
@@ -937,6 +942,10 @@ class EXAQC:
                 species=genome.metadata.get("species_id"),
                 learned_checkpoint=learned_checkpoint,
             )
+            for genome_number, reason, lost_to in removed:
+                self.archive.mark_no_longer_retained(
+                    genome_number, reason, lost_to
+                )
 
         with self.insert_timer.time("population_events"):
             self.archive.record_population(

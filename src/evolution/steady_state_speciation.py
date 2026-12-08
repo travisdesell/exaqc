@@ -566,6 +566,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         species = self._species_of(existing)
         assert species is not None
         species.genomes.remove(existing)
+        self.note_removed(existing, "duplicate_of_better", genome.genome_number)
         species.genomes.append(genome)
         species.recompute_latest()
         genome.metadata["species_id"] = species.species_id
@@ -650,6 +651,7 @@ class SteadyStateSpeciation(PopulationStrategy):
             self._remove_member(victim)
             if victim is candidate:
                 return False
+            self.note_removed(victim, "worse_than_species", candidate.genome_number)
         return candidate in species.genomes
 
     def _new_species(self, genome: CircuitGenome) -> Species:
@@ -705,6 +707,8 @@ class SteadyStateSpeciation(PopulationStrategy):
                 victim = genome
                 break
         self._remove_member(victim)
+        if victim is not candidate:
+            self.note_removed(victim, "worse_than_population", candidate.genome_number)
         return victim is not candidate
 
     def _inter_parents(

@@ -438,7 +438,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
   fitness ranking would wipe them. Raise `--species_threshold` to form fewer,
   broader species; lower it for more, tighter niches. Cap each niche with
   `--max_species_size` and the whole population with `--max_population_size`
-  (RL speciation jobs default to 30 per species and 500 global).
+  (RL speciation jobs default to 15 per species and 300 global).
 - **Total capacity for islands is `n_islands × max_island_size`.** Keep that in
   the same range as a steady-state population you would otherwise use.
 - **`--topology` trades diversity against spread.** A sparse topology like
@@ -1174,8 +1174,8 @@ defaults follow the Walker2d islands runs
 --eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1 --log_every 1
 --improvement_cutoff 5 --train_vs_validation_bias 0.0 -qim u3 -qom probs
 --mutation_strategy uniform 1 3 --parent_strategy uniform 2 5`). The genome
-budget is `10000` rather than those runs' `50000`. Population defaults are 500
-genomes with at most 30 genomes per species (species count uncapped), threshold
+budget is `10000` rather than those runs' `50000`. Population defaults are 300
+genomes with at most 15 genomes per species (species count uncapped), threshold
 `3.0`, and the full three-term distance
 `c_s = 1`, `c_q = 0.4`, `c_c = 0.3` (structure full weight; quantum/classical
 active). Jobs use Slurm account `examm-rnn` on partition `tigris`, write under
@@ -1190,8 +1190,8 @@ C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct
 
 | Variable | Default | Description |
 |---|---|---|
-| `MAX_POPULATION_SIZE` | `500` | `--max_population_size` |
-| `MAX_SPECIES_SIZE` | `30` | `--max_species_size`; max genomes per species; full niches drop their worst (species count uncapped) |
+| `MAX_POPULATION_SIZE` | `300` | `--max_population_size` |
+| `MAX_SPECIES_SIZE` | `15` | `--max_species_size`; max genomes per species; full niches drop their worst (species count uncapped) |
 | `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (must be `> 0`) |
 | `C_S` / `C_Q` / `C_C` | `1` / `0.4` / `0.3` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |

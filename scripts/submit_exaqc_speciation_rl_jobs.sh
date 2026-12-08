@@ -14,14 +14,14 @@
 #
 #   C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 #
-# Defaults: global population 500, at most 30 genomes per species (species
+# Defaults: global population 300, at most 15 genomes per species (species
 # count uncapped), threshold 3.0, and the full three-term distance
 # c_s=1, c_q=0.4, c_c=0.3 (structure full weight; quantum/classical active).
 # The trainer settings live in scripts/exaqc_speciation_rl_job.sh.
 #
 # Environment variables:
-#   MAX_POPULATION_SIZE       genomes retained across species (default 500)
-#   MAX_SPECIES_SIZE          max genomes in any one species (default 30;
+#   MAX_POPULATION_SIZE       genomes retained across species (default 300)
+#   MAX_SPECIES_SIZE          max genomes in any one species (default 15;
 #                             joining a full niche drops its worst member;
 #                             exported to the job script)
 #   SPECIES_THRESHOLD         join when delta <= this (default 3.0, must be > 0)
@@ -45,8 +45,8 @@ LOG_DIR=${LOG_DIR:-/home/os9660/exaqc/logs/exaqc_test}
 ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 export ARCHIVE_DIR
 
-MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-500}
-MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-30}
+MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-300}
+MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-15}
 export MAX_SPECIES_SIZE
 SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-3.0}
 C_S=${C_S:-1}

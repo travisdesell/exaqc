@@ -274,6 +274,9 @@ def test_max_species_size_evicts_worst_within_species() -> None:
     assert {genome.genome_number for genome in pop._all_genomes()} == {2}
     assert worse.metadata["insert_type"] == "discarded"
     assert worse.metadata.get("discard_reason") == "worse_than_species"
+    # The resident that left was already archived as inserted; the search
+    # reports it so that row can be updated.
+    assert pop.take_removed() == [(1, "worse_than_species", 2)]
 
 
 def test_same_enabled_gates_are_duplicates_despite_disabled_history() -> None:

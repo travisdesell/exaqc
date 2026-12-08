@@ -271,7 +271,7 @@ def test_submit_names_encode_coefficients() -> None:
     for line in lines:
         argv = shlex.split(line)
         name = argv[argv.index("-J") + 1]
-        assert "speciation_p500_ss30_t3.0_cs1_cq0_cc1_walker2d" in name
+        assert "speciation_p300_ss15_t3.0_cs1_cq0_cc1_walker2d" in name
         position = next(
             index
             for index, value in enumerate(argv)
@@ -281,7 +281,7 @@ def test_submit_names_encode_coefficients() -> None:
             ["bash", str(JOB_SCRIPT), *argv[position + 1 :]],
             capture_output=True,
             text=True,
-            env=_script_environment(C_Q="0", C_C="1", MAX_SPECIES_SIZE="30"),
+            env=_script_environment(C_Q="0", C_C="1", MAX_SPECIES_SIZE="15"),
         )
         assert built.returncode == 0, built.stderr
         command = shlex.split(built.stdout)
@@ -294,8 +294,8 @@ def test_submit_names_encode_coefficients() -> None:
         assert parsed.c_q == 0.0
         assert parsed.c_c == 1.0
         assert parsed.species_threshold == 3.0
-        assert parsed.max_population_size == 500
-        assert parsed.max_species_size == 30
+        assert parsed.max_population_size == 300
+        assert parsed.max_species_size == 15
         seen.add(name)
 
     assert len(seen) == 2

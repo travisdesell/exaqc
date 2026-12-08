@@ -53,8 +53,8 @@ ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 
 #: Max genomes in any one species; a join into a full niche drops that
 #: species' worst member. Global capacity is the positional
-#: max_population_size argument (submit default 500). Species count is uncapped.
-MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-30}
+#: max_population_size argument (submit default 300). Species count is uncapped.
+MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-15}
 
 #: The environments whose reward carries an "alive" bonus, and so accept
 #: --healthy_reward. Mirrors

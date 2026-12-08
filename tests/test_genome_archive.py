@@ -539,6 +539,30 @@ def test_resolve_archive_path(tmp_path) -> None:
         resolve_archive_path(str(tmp_path / "missing.sqlar"))
 
 
+def test_mark_no_longer_retained_updates_summary_and_json(tmp_path) -> None:
+    """An evicted genome stops counting as inserted, in the row and the JSON.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    genome = FakeGenome(
+        4,
+        metadata={"insert_type": "inserted", "species_id": 0},
+    )
+    with create_archive(tmp_path) as archive:
+        archive.add_genome(genome, insertion=1, species=0)
+        assert archive.mark_no_longer_retained(4, "worse_than_species", lost_to=9)
+        summary = archive.list_genomes(filters={"insert_type": "discarded"})
+        assert [row["genome_number"] for row in summary] == [4]
+        assert summary[0]["discard_reason"] == "worse_than_species"
+        assert summary[0]["species"] == 0
+        stored = archive.get_genome_dict(4)
+        assert stored["metadata"]["insert_type"] == "discarded"
+        assert stored["metadata"]["discard_reason"] == "worse_than_species"
+        assert stored["metadata"]["lost_to"] == 9
+
+
 def test_load_genome_dict_reads_either_source(tmp_path) -> None:
     """Genomes load from a JSON file or an archive, with clear errors otherwise.
 

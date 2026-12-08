@@ -1615,6 +1615,68 @@ class GenomeArchive:
 
         return self._write(f"genome {genome_number}", store)
 
+    def mark_no_longer_retained(
+        self,
+        genome_number: int,
+        reason: str,
+        lost_to: int | None = None,
+    ) -> bool:
+        """Marks a previously archived genome as no longer in the population.
+
+        Species and island counts that read ``insert_type`` then match the live
+        population: a member evicted or replaced after it was stored no longer
+        stays ``inserted``. Its ``species`` (and ``island``) columns are left
+        as recorded, so the niche it left is still visible.
+
+        Args:
+            genome_number: The genome that left the retained population.
+            reason: Why it left (a discard reason).
+            lost_to: The genome it lost to, stored in its JSON metadata.
+
+        Returns:
+            True if the summary and stored JSON were updated, False if the
+            write was given up on because the database stayed locked.
+
+        Raises:
+            RuntimeError: If the archive is read-only.
+        """
+
+        self._require_writable()
+        genome_number = int(genome_number)
+
+        def store(connection: sqlite3.Connection) -> None:
+            """Updates the summary row and the stored genome JSON."""
+
+            connection.execute(
+                "UPDATE genomes SET insert_type = ?, discard_reason = ? "
+                "WHERE genome_number = ?",
+                ("discarded", reason, genome_number),
+            )
+            row = connection.execute(
+                "SELECT sz, data FROM sqlar WHERE name = ?",
+                (genome_member_name(genome_number),),
+            ).fetchone()
+            if row is None:
+                return
+            payload = json.loads(_decode_member(row[0], row[1]))
+            metadata = payload.setdefault("metadata", {})
+            metadata["insert_type"] = "discarded"
+            metadata["discard_reason"] = reason
+            if lost_to is not None:
+                metadata["lost_to"] = int(lost_to)
+            data = json.dumps(payload, ensure_ascii=False, indent=4).encode("utf-8")
+            connection.execute(
+                "UPDATE sqlar SET mtime = ?, sz = ?, data = ? WHERE name = ?",
+                (
+                    int(time.time()),
+                    len(data),
+                    _encode_member(data),
+                    genome_member_name(genome_number),
+                ),
+            )
+
+        return self._write(f"evict genome {genome_number}", store)
+
     def record_population(self, step: int, population: list[CircuitGenome]) -> None:
         """Records how the population changed at one insertion.
 
