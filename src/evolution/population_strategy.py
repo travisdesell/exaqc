@@ -97,7 +97,6 @@ class PopulationStrategy(ABC):
         self._removed_from_population = []
         return list(pending)
 
-
     @staticmethod
     def initialize_parser(parser: argparse.ArgumentParser) -> None:
         """Adds the population-strategy sub-commands to a parser.
