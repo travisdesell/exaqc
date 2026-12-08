@@ -249,6 +249,7 @@ def test_speciation_config_is_recorded_when_the_search_starts() -> None:
     archive = MagicMock()
     population = SteadyStateSpeciation(
         max_population_size=12,
+        max_species_size=8,
         compare=compare,
         species_threshold=0.4,
         inter_species_parent_rate=0.2,
@@ -258,6 +259,7 @@ def test_speciation_config_is_recorded_when_the_search_starts() -> None:
     info = archive.set_run_info.call_args.kwargs
     assert info["speciation"] == {
         "max_population_size": 12,
+        "max_species_size": 8,
         "species_threshold": 0.4,
         "c_s": 1.0,
         "c_q": 1.0,
@@ -529,7 +531,9 @@ def test_speciation_genomes_are_archived_with_their_species() -> None:
     """Speciation strategies record which species each genome was assigned to."""
 
     archive = MagicMock()
-    population = SteadyStateSpeciation(max_population_size=4, compare=compare)
+    population = SteadyStateSpeciation(
+        max_population_size=4, max_species_size=4, compare=compare
+    )
     search = build_search(population, archive)
     archive.reset_mock()
 
@@ -666,16 +670,28 @@ def test_a_real_search_writes_only_its_archive(tmp_path) -> None:
         # when and where each genome was created and evaluated is queryable
         rows = reader.connection.execute(
             "SELECT insertion, generated_at_insertion, evaluation_seconds, "
-            "evaluated_host, evaluated_rank FROM genomes"
+            "evaluated_host, evaluated_rank, insert_type FROM genomes"
         ).fetchall()
         assert rows
-        for insertion, generated_at, seconds, host, rank in rows:
+        for insertion, generated_at, seconds, host, rank, insert_type in rows:
+            if insert_type == "seed":
+                # Unevaluated seed stub: no generation/eval timing.
+                assert insertion == 0
+                continue
             assert 0 <= generated_at < insertion
             assert seconds >= 0
             assert host == platform.node()
             assert rank == 0
 
-    best_number = min(stored)
+    evaluated = {
+        number: genome
+        for number, genome in stored.items()
+        if (genome.get("metadata") or {}).get("insert_type") != "seed"
+    }
+    assert evaluated
+    # Objective sets loss = genome_number, so the best (lowest) loss is the
+    # smallest evaluated number. The unevaluated seed is excluded.
+    best_number = min(evaluated)
     restored = CircuitGenome.from_dict(stored[best_number])
     assert restored.task == "classification"
     # the best genome is found in the archive rather than in a best_fitness.json

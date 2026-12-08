@@ -190,6 +190,9 @@ def make_pop(
     ``|I_a △ I_b| / |I_a ∪ I_b|`` the structural term lies in ``[0, 1]``.
     Fully disjoint equal-size histories score ``1``, so they do not join at
     ``0.5``. The previous ``|△| / max(|I|)`` default of ``0.6`` is not used.
+    Production defaults ``max_species_size`` to ``30``; small test populations
+    pass a per-species cap that fits under ``max_population_size`` unless the
+    caller sets ``max_species_size`` explicitly.
 
     Args:
         max_population_size: Global capacity.
@@ -201,6 +204,9 @@ def make_pop(
     Returns:
         A ``SteadyStateSpeciation`` with no disk side effects.
     """
+
+    if "max_species_size" not in kwargs:
+        kwargs["max_species_size"] = max_population_size
 
     return SteadyStateSpeciation(
         max_population_size=max_population_size,
@@ -251,18 +257,18 @@ def test_max_species_size_evicts_worst_within_species() -> None:
         max_species_size=1,
         species_threshold=1.0,
     )
+    # Compatible under T=1 but not identical enabled sets (those are duplicates).
     first = MockGenome(1, [1], 0.5)
     assert pop.insert_genome(first)
     assert len(pop.species_list) == 1
 
-    # Fully compatible (δ=0); species is full, so the worse genome is removed.
-    better = MockGenome(2, [1], 0.4)
+    better = MockGenome(2, [1, 2], 0.4)
     assert pop.insert_genome(better)
     assert len(pop.species_list) == 1
     assert {genome.genome_number for genome in pop._all_genomes()} == {2}
     assert better.metadata["insert_type"] in {"inserted", "global_best"}
 
-    worse = MockGenome(3, [1], 0.9)
+    worse = MockGenome(3, [1, 3], 0.9)
     assert pop.insert_genome(worse)
     assert len(pop.species_list) == 1
     assert {genome.genome_number for genome in pop._all_genomes()} == {2}

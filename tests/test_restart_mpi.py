@@ -332,6 +332,8 @@ def test_a_distributed_speciation_run_continues_across_a_restart(tmp_path) -> No
         "steady_state_speciation",
         "--max_population_size",
         "4",
+        "--max_species_size",
+        "4",
         "--species_threshold",
         "0.6",
         "--c_s",

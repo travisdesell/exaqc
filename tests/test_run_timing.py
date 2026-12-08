@@ -313,8 +313,10 @@ def test_the_master_records_timing_rows_in_the_archive(
         )
         assert "population" in rows[0]["insert_parts"]
         summaries = reader.list_genomes(sort_key="genome_number")
-        assert all(summary["generation_seconds"] is not None for summary in summaries)
-        assert all(summary["turnaround_seconds"] is not None for summary in summaries)
+        evaluated = [s for s in summaries if s.get("insert_type") != "seed"]
+        assert evaluated
+        assert all(summary["generation_seconds"] is not None for summary in evaluated)
+        assert all(summary["turnaround_seconds"] is not None for summary in evaluated)
 
 
 def test_get_run_timing_summarizes_and_downsamples(tmp_path: Path) -> None:

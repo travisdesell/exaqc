@@ -66,6 +66,7 @@ ISLAND_ARGUMENTS: dict[str, Any] = {
 SPECIATION_ARGUMENTS: dict[str, Any] = {
     "population_strategy": "steady_state_speciation",
     "max_population_size": 4,
+    "max_species_size": 4,
     "species_threshold": 0.6,
     "c_s": 1.0,
     "c_q": 1.0,

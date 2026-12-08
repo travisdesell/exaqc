@@ -86,8 +86,9 @@ class SteadyStateSpeciation(PopulationStrategy):
             default=30,
             help=(
                 "Maximum genomes retained in any one species. Joining a full "
-                "species removes its worst member. There is no cap on the "
-                "number of live species."
+                "species removes its worst member. Must be <= "
+                "--max_population_size. There is no cap on the number of live "
+                "species."
             ),
         )
         parser.add_argument(
@@ -157,7 +158,8 @@ class SteadyStateSpeciation(PopulationStrategy):
             c_c: Coefficient on the classical encoder and decoder distance.
             inter_species_parent_rate: Probability a multi-parent request mixes
                 species, when that path is eligible.
-            max_species_size: Maximum retained genomes in any one species.
+            max_species_size: Maximum retained genomes in any one species
+                (independent of ``max_population_size``, but must be ``<=`` it).
             rng_seed: Seed for shuffle and parent draws; ``None`` is unseeded.
 
         Raises:

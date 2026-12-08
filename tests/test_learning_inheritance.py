@@ -297,7 +297,9 @@ def _strategy(name: str) -> Any:
     if name == "islands":
         return SteadyStateIslands(2, 2, compare, islands_to_extinct=0)
     if name == "speciation":
-        return SteadyStateSpeciation(4, compare, species_threshold=10.0, rng_seed=0)
+        return SteadyStateSpeciation(
+            4, compare, species_threshold=10.0, max_species_size=4, rng_seed=0
+        )
     raise ValueError(name)
 
 
