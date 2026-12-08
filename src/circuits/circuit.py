@@ -323,6 +323,12 @@ class CircuitGenome:
         self.dropout_gate_innovations: set[int] = set()
         self.dropout_qubits: set[tuple[str, int]] = set()
 
+        # Classical stages are attached later (mutation / crossover / from_dict).
+        # Always present so serialization and distance can treat a pure quantum
+        # or unevaluated seed genome as encoder=decoder=None.
+        self.encoder = None
+        self.decoder = None
+
     def n_quantum_inputs(self) -> int:
         """
         Used to specify how many values the quantum circuit expects so
