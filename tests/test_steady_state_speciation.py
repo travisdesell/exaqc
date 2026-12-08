@@ -355,15 +355,18 @@ def test_singleton_protection_and_all_singleton_fallback() -> None:
 def test_capacity_one_keeps_global_best() -> None:
     """Capacity 1 retains exactly the better genome."""
 
+    # Incompatible histories so each genome is its own species (S=1 with P=1);
+    # otherwise a join would discard via worse_than_species before global capacity.
     pop = make_pop(max_population_size=1)
-    first = compatible(1, 0.5, 0)
-    second = compatible(2, 0.1, 1)
+    first = distant(1, 0.5, (1, 2))
+    second = distant(2, 0.1, (10, 20))
     assert pop.insert_genome(first)
     assert pop.insert_genome(second)
     assert pop.get_best_genome().genome_number == 2
-    worse = compatible(3, 0.9, 2)
+    worse = distant(3, 0.9, (30, 40))
     assert pop.insert_genome(worse)
     assert worse.metadata["insert_type"] == "discarded"
+    assert worse.metadata["discard_reason"] == "worse_than_population"
     assert pop.get_best_genome().genome_number == 2
 
 
@@ -400,9 +403,11 @@ def test_duplicate_replace_stays_in_same_species() -> None:
 def test_capacity_discard_records_reason() -> None:
     """A capacity discard is archived with worse_than_population provenance."""
 
+    # Separate species (see test_capacity_one_keeps_global_best) so the discard
+    # is the global capacity path, not per-species eviction.
     pop = make_pop(max_population_size=1)
-    pop.insert_genome(compatible(1, 0.1, 0))
-    worse = compatible(2, 0.9, 1)
+    pop.insert_genome(distant(1, 0.1, (1, 2)))
+    worse = distant(2, 0.9, (10, 20))
     assert pop.insert_genome(worse)
     assert worse.metadata["insert_type"] == "discarded"
     assert worse.metadata["discard_reason"] == "worse_than_population"

@@ -854,7 +854,8 @@ a run offers no training metrics to chart. Reopening an older archive to continu
 run (`--restart`) adds the missing columns, which its earlier genomes leave empty;
 [`backfill_archive`](#backfill_archive) fills them in from the genomes' stored JSON. A
 discarded genome's row gives its `discard_reason`: `worse_than_population`,
-`duplicate_of_better` or `generated_before_repopulation`. The genome's JSON holds
+`worse_than_species`, `duplicate_of_better` or `generated_before_repopulation`.
+The genome's JSON holds
 the rest -- `timing` (when it was generated, when its evaluation started and
 finished, and when it was inserted, plus under MPI `request_wait_seconds`: how
 long its worker waited for it), `evaluated_by` (rank, host and process id),

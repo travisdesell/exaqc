@@ -12,11 +12,13 @@ if TYPE_CHECKING:
     from src.utils.restart import RestartState
 
 #: Why a population strategy discarded a genome, recorded as its ``discard_reason``:
-#: it was worse than every genome a full population kept, it had the same enabled
-#: gates as a better genome already held, or it was generated for an island that was
-#: repopulated while it was being evaluated.
+#: it was worse than every genome a full population kept, it lost a full species'
+#: per-niche capacity check, it had the same enabled gates as a better genome
+#: already held, or it was generated for an island that was repopulated while it
+#: was being evaluated.
 DISCARD_REASONS = (
     "worse_than_population",
+    "worse_than_species",
     "duplicate_of_better",
     "generated_before_repopulation",
 )
