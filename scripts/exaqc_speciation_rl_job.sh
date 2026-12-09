@@ -56,6 +56,10 @@ ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 #: max_population_size argument (submit default 300). Species count is uncapped.
 MAX_SPECIES_SIZE=${MAX_SPECIES_SIZE:-15}
 
+#: Optional crossover initialization cutoff (defaults to max_population_size
+#: when unset).
+POPULATION_CUTOFF=${POPULATION_CUTOFF:-}
+
 #: The environments whose reward carries an "alive" bonus, and so accept
 #: --healthy_reward. Mirrors
 #: src.objectives.reinforcement_learning_objective.supported_env_knobs().
@@ -177,6 +181,11 @@ read -r -a USE_ONLY_GATES <<<"$USE_ONLY"
 log "trainer settings accepted: episodes=${EPISODES} cutoff=${IMPROVEMENT_CUTOFF} log_every=${LOG_EVERY} genomes=${NUMBER_GENOMES} gates=${USE_ONLY}"
 
 # --use_only takes any number of values, so another flag must follow it.
+POPULATION_CUTOFF_ARGUMENTS=()
+if [ -n "$POPULATION_CUTOFF" ]; then
+    POPULATION_CUTOFF_ARGUMENTS=(--population_cutoff "$POPULATION_CUTOFF")
+fi
+
 # The population sub-command comes last.
 COMMAND=(
     python3.12 -m mpi4py -m src.examples.reinforcement_learning
@@ -210,6 +219,7 @@ COMMAND=(
     steady_state_speciation
     --max_population_size "$MAX_POPULATION_SIZE"
     --max_species_size "$MAX_SPECIES_SIZE"
+    ${POPULATION_CUTOFF_ARGUMENTS[@]+"${POPULATION_CUTOFF_ARGUMENTS[@]}"}
     --species_threshold "$SPECIES_THRESHOLD"
     --c_s "$C_S"
     --c_q "$C_Q"

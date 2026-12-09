@@ -260,6 +260,7 @@ def test_speciation_config_is_recorded_when_the_search_starts() -> None:
     assert info["speciation"] == {
         "max_population_size": 12,
         "max_species_size": 8,
+        "population_cutoff": 12,
         "species_threshold": 0.4,
         "c_s": 1.0,
         "c_q": 1.0,

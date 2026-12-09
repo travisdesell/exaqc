@@ -221,6 +221,7 @@ class PopulationStrategy(ABC):
             max_species_size = getattr(args, "max_species_size", None)
             if max_species_size is None:
                 max_species_size = args.max_population_size
+            population_cutoff = getattr(args, "population_cutoff", None)
             return SteadyStateSpeciation(
                 max_population_size=args.max_population_size,
                 compare=compare,
@@ -230,6 +231,7 @@ class PopulationStrategy(ABC):
                 c_c=args.c_c,
                 inter_species_parent_rate=args.inter_species_parent_rate,
                 max_species_size=max_species_size,
+                population_cutoff=population_cutoff,
             )
 
         raise ValueError(

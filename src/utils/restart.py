@@ -371,6 +371,11 @@ def restart_arguments(
         and "max_species_size" not in values
     ):
         values["max_species_size"] = values["max_population_size"]
+    if (
+        values.get("population_strategy") == "steady_state_speciation"
+        and "population_cutoff" not in values
+    ):
+        values["population_cutoff"] = values["max_population_size"]
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:
