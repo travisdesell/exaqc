@@ -38,6 +38,7 @@ classical layers train together with ordinary backpropagation and the standard P
 - [Population strategies](#population-strategies)
   - [steady_state](#steady_state)
   - [islands](#islands)
+  - [steady_state_speciation](#steady_state_speciation)
   - [Choosing a population strategy](#choosing-a-population-strategy)
 - [Trainers](#trainers)
   - [SupervisedTrainer](#supervisedtrainer)
@@ -55,6 +56,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [classification](#classification)
   - [teacher](#teacher)
   - [reinforcement_learning](#reinforcement_learning)
+    - [Cluster speciation jobs](#cluster-speciation-jobs)
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
   - [visualize_rl](#visualize_rl)
@@ -113,7 +115,7 @@ command-line arguments group the same way:
 | Piece | What it does | Where its arguments come from |
 |---|---|---|
 | **EXAQC** | Generates new genomes by mutation and crossover | [Search arguments](#search-command-line-arguments) |
-| **Population strategy** | Decides which genomes survive and become parents | [`steady_state`](#steady_state) / [`islands`](#islands) sub-command |
+| **Population strategy** | Decides which genomes survive and become parents | [`steady_state`](#steady_state) / [`islands`](#islands) / [`steady_state_speciation`](#steady_state_speciation) sub-command |
 | **Trainer** | Trains each genome once it is generated | [Trainers](#trainers) |
 | **Objective** | Calls the trainer for a genome and sets its `fitness` | The entry point itself |
 | **Genome archive** | Records every evaluated genome and the search history, the run's only output | [Run outputs](#run-outputs-genomearchive) |
@@ -132,7 +134,8 @@ mpiexec -n 12 python3 -m src.examples.classification ... steady_state --max_popu
 
 > **Long runs should abort on a crash.** If any rank raises, the rest keep
 > waiting on it and the job idles until its time limit. Starting the module
-> through `python3 -m mpi4py -m <module>` (as `scripts/exaqc_rl_job.sh` and the
+> through `python3 -m mpi4py -m <module>` (as `scripts/exaqc_rl_job.sh`,
+> `scripts/exaqc_speciation_rl_job.sh`, and the
 > [local run scripts](#local-run-scripts) do) makes an uncaught exception on any
 > rank abort the whole job instead.
 
@@ -141,35 +144,43 @@ linearly with the number of workers.
 
 ### Local run scripts
 
-[`scripts/run_classification.sh`](./scripts/run_classification.sh) and
+[`scripts/run_classification.sh`](./scripts/run_classification.sh),
+[`scripts/run_teacher.sh`](./scripts/run_teacher.sh) and
 [`scripts/run_rl.sh`](./scripts/run_rl.sh) run one search of
-[`classification`](#classification) or
+[`classification`](#classification), [`teacher`](#teacher) or
 [`reinforcement_learning`](#reinforcement_learning) on this machine through the
 local `mpiexec`. They take no arguments: every setting is an environment
 variable with a default, so a run changes only what it names:
 
 ```
 DATASET=wine POPULATION=steady_state bash scripts/run_classification.sh
+TEACHER=bell_out POPULATION=steady_state_speciation bash scripts/run_teacher.sh
 ENVIRONMENT=hopper TOPOLOGY="2d_mesh 4 5" N_ISLANDS=20 TAG=run2 bash scripts/run_rl.sh
 ```
 
-The variables both scripts share are below; each entry point's section lists its
-own. The 2026 PPSN experiments have scripts of their own (see
+The variables the scripts share are below; each entry point's section lists its
+own. Teacher has no encoder or decoder, so it ignores `ENCODING` / `DECODING`
+and restricts `QIM` to `rx` / `ry` / `rz`. The 2026 PPSN experiments have
+scripts of their own (see
 [Reproducing 2026 PPSN results](#reproducing-2026-ppsn-results)).
 
 | Variable | Default | Description |
 |---|---|---|
 | `N_PROCESSES` | `12` | MPI processes (`mpiexec -n`): one master plus the workers; at least 2 |
-| `INPUT_QUBITS` / `OUTPUT_QUBITS` | `5` / `5` | `--input_qubits` / `--output_qubits` |
-| `QIM` / `QOM` | `u3` / `probs` | `-qim` / `-qom` |
-| `ENCODING` / `DECODING` | `linear` / `linear` | `--encoding` (`identity`, `linear`) / `--decoding` (`clipped`, `linear`) |
-| `POPULATION` | `islands` | Population sub-command: `islands` or `steady_state` |
+| `INPUT_QUBITS` / `OUTPUT_QUBITS` | `5` / `5` (teacher: `2` / `2`) | `--input_qubits` / `--output_qubits` |
+| `QIM` / `QOM` | `u3` / `probs` (teacher: `ry` / `probs`) | `-qim` / `-qom` |
+| `ENCODING` / `DECODING` | `linear` / `linear` | `--encoding` (`identity`, `linear`) / `--decoding` (`clipped`, `linear`); classification and RL only |
+| `POPULATION` | `islands` | Population sub-command: `islands`, `steady_state` or `steady_state_speciation` |
 | `N_ISLANDS` / `MAX_ISLAND_SIZE` | `25` / `5` | `--n_islands` / `--max_island_size` (`islands` only; `--islands_to_extinct` is fixed at 1) |
 | `TOPOLOGY` | `2d_mesh 5 5` | `--topology` and its arguments, as one quoted value (`islands` only) |
-| `MAX_POPULATION_SIZE` | `30` | `--max_population_size` (`steady_state` only) |
+| `MAX_POPULATION_SIZE` | `30` | `--max_population_size` (`steady_state` and `steady_state_speciation`) |
+| `SPECIES_THRESHOLD` | `0.5` | `--species_threshold` (`steady_state_speciation` only; must be `> 0`) |
+| `C_S` / `C_Q` / `C_C` | `1.0` / `1.0` / `1.0` | `--c_s` / `--c_q` / `--c_c` (`steady_state_speciation` only; each `>= 0`) |
+| `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (`steady_state_speciation` only; in `[0, 1]`) |
+| `INHERITANCE_MODE` | `lamarckian` | `--inheritance_mode`: `lamarckian` or `baldwinian` |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only` gates, as one quoted value |
 | `BASE_DIR` | `./exaqc_runs` | Directory the default `OUT_DIR` is created in |
-| `OUT_DIR` | `<BASE_DIR>/<dataset or env>_<topology>_i<n_islands>`, or `..._steady_state_p<max_population_size>` | `--out_dir` |
+| `OUT_DIR` | `<BASE_DIR>/<dataset, teacher or env>_<topology>_i<n_islands>`, `..._steady_state_p<max_population_size>`, or `..._speciation_p<max_population_size>_t<species_threshold>` | `--out_dir` |
 | `TAG` | unset | Appended to the output directory as `_<TAG>` (letters, digits, `-` and `_`) |
 | `PYTHON` / `MPIEXEC` / `MPIEXEC_ARGS` | `python3` / `mpiexec` / `--oversubscribe` | Interpreter and launcher; clear `MPIEXEC_ARGS` for an MPI other than Open MPI |
 | `DRY_RUN` | unset | When set, print the command instead of running it |
@@ -225,9 +236,25 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 | `--exponential_crossover_rate` | `0.1` | Fraction of children made by depth-spliced crossover |
 | `--number_genomes` | `1000` | Total genomes to evaluate before stopping |
 | `--timing_report_every` | `1000` | Insertions between the MPI master's timing reports; `0` keeps only the final report |
+| `--inheritance_mode` | `lamarckian` | `lamarckian` keeps trained weights for reproduction; `baldwinian` keeps birth weights and stores the trained copy separately |
 
 The three crossover rates must sum to at most `1.0`; the remainder is the
 mutation rate. With the defaults, 70% of children come from mutation.
+
+**Inheritance.** `--inheritance_mode lamarckian` (the default) is the behavior
+existing runs already have: training writes its best weights onto the genome,
+and mutation and crossover copy those weights. `baldwinian` trains an
+independent copy, keeps that copy's fitness for selection, and leaves the
+child's birth weights in the population for reproduction. The trained copy is
+stored in the same archive as `learned/genome_<n>.json`. `evaluate`,
+`refine_genome` and `visualize_rl` load the archived genome (birth weights, for
+a Baldwinian run) unless `--learned_checkpoint` is set, which reads that trained
+copy and requires `--archive`. A restart keeps the mode the run recorded; an
+archive written before the flag existed continues as `lamarckian`. Speciation's
+compatibility distance uses the weights the population retained, so the mode
+also changes which parameters species are assigned from. Duplicate elimination
+still ignores parameter values and matches gate history only, so two different
+birth initializations of the same history can still collapse to one genome.
 
 **Checking that the master keeps up.** Under MPI, one master process generates
 and inserts every genome, so with many workers or fast evaluations (e.g.
@@ -298,6 +325,7 @@ arguments:
 ```
 python3 -m src.examples.classification <options...> steady_state --max_population_size 30
 python3 -m src.examples.classification <options...> islands --n_islands 10 --max_island_size 10 --topology ring
+python3 -m src.examples.classification <options...> steady_state_speciation --max_population_size 30 --species_threshold 0.5
 ```
 
 ### [`steady_state`](./src/evolution/steady_state_population.py)
@@ -347,6 +375,61 @@ slowly); a denser one converges faster. The available values are:
 Multi-word values take their arguments as separate tokens — for example
 `--topology 2d_mesh 3 4` arranges 12 islands in a 3×4 grid.
 
+### [`steady_state_speciation`](./src/evolution/steady_state_speciation.py)
+
+A single population with global capacity, partitioned into **species** by the
+compatibility distance on an offspring and a species representative. That
+distance is `c_s * d_s + c_q * d_q + c_c * d_c`: `d_s` is the Jaccard distance
+of **enabled** gate innovation sets
+(`|I_a △ I_b| / |I_a ∪ I_b|`, and `0` when both sets are empty), so it lies in
+`[0, 1]`. `d_q` is the Euclidean length of the shortest `2π` angle differences
+over the union of parameterized enabled gates, comparing a missing side to
+zero. `d_c` is the Euclidean distance between trainable encoder and decoder
+parameters (weights and biases). Disabled gates do not enter. A task with no
+trainable classical component has `d_c = 0`. Jaccard is softer than the
+previous `|△| / max(|I|)` term (which reached `2`); the default threshold was
+recalibrated from `0.6` to `0.5` (the equal-size structure-only map of `0.6`
+is about `0.462`).
+A new genome joins the first compatible species (`distance ≤ --species_threshold`)
+or starts its own. Before that distance is consulted, speciation applies the
+same duplicate rule as steady state and islands: two genomes with the same
+**enabled** innovation IDs compete for one slot (better fitness replaces the
+resident; worse is discarded). Disabled genes do not affect that check. The
+distance is taken from the parameters the population retained: learned weights
+under `lamarckian`, birth weights under `baldwinian`.
+Parents are drawn by choosing a focal species uniformly from the live
+species eligible for the operator: any non-empty species for mutation and
+for inter-species crossover, and a species with at least the requested parent
+count for intra-species crossover. There is a small chance of inter-species
+crossover. Offspring are still assigned by examining species in cyclic order.
+Each species holds at most
+`--max_species_size` genomes (joining a full niche drops that species' worst
+member); global capacity is `--max_population_size` (worst non-singleton
+members are preferred for eviction). The number of live species is not capped.
+Species membership is stored on each genome as `metadata["species_id"]`; the
+search archive indexes that as the summary `species` column (alongside `island`
+for island searches) so the dashboard and MCP can filter and color by species
+the same way they do for islands. The archive's `run_info` records a
+`speciation` object with `max_population_size`, `max_species_size`,
+`species_threshold`, `c_s`, `c_q`, `c_c`, and `inter_species_parent_rate`.
+Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
+`inter` (islands instead use `intra-island` / `inter-island`). The local run
+scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
+a breast-cancer wrapper that also exercises this strategy alongside the others
+is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
+(`GENOMES`, `POP_SIZE`, `SPECIES_THRESHOLD`).
+
+| Argument | Default | Description |
+|---|---|---|
+| `--max_population_size` | `30` | Genomes retained across all species |
+| `--max_species_size` | `None` | Max genomes in any one species. When omitted, equals `--max_population_size`. An explicit value must be `<= --max_population_size`. Full niches drop their worst member (species count uncapped) |
+| `--population_cutoff` | `None` | Retained or evaluated genomes required before initialization ends and crossover begins. When omitted, equals `--max_population_size`. Must be `>= 1` and `<= --max_population_size` |
+| `--species_threshold` | `0.5` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
+| `--c_s` | `1.0` | Coefficient on the structural distance |
+| `--c_q` | `1.0` | Coefficient on the quantum angular distance |
+| `--c_c` | `1.0` | Coefficient on the classical encoder and decoder distance |
+| `--inter_species_parent_rate` | `0.1` | Fraction of multi-parent requests that mix two species |
+
 ### Choosing a population strategy
 
 - **`steady_state` is the simpler default** and is what the published
@@ -355,8 +438,14 @@ Multi-word values take their arguments as separate tokens — for example
   near-identical fitness and structure. `--islands_to_extinct 0` disables
   extinction entirely, giving fully independent parallel searches; raising it
   increases how aggressively good material is shared.
-- **Total capacity is `n_islands × max_island_size`.** Keep that in the same
-  range as a steady-state population you would otherwise use.
+- **`steady_state_speciation` protects structural niches** inside one
+  population: dissimilar circuits can survive together even when a single
+  fitness ranking would wipe them. Raise `--species_threshold` to form fewer,
+  broader species; lower it for more, tighter niches. Cap each niche with
+  `--max_species_size` and the whole population with `--max_population_size`
+  (RL speciation jobs default to 15 per species and 300 global).
+- **Total capacity for islands is `n_islands × max_island_size`.** Keep that in
+  the same range as a steady-state population you would otherwise use.
 - **`--topology` trades diversity against spread.** A sparse topology like
   `ring` keeps islands distinct and resists premature convergence, while a dense
   `fully_connected` topology spreads strong genomes fastest; `2d_mesh`, `tree`,
@@ -667,7 +756,8 @@ initializing. Only `--number_genomes` and the flags saying where and how
 this process runs (`--out_dir`, `--shared_file_system`, `--device`,
 `--logging_level`, `--timing_report_every`) may differ; any other changed argument is refused, naming
 what differs, unless `--force_restart` says to continue the run as it was
-configured. The random number generators' state is not recorded, so a restarted
+configured. That includes `--inheritance_mode`. An archive that does not record
+one is continued as `lamarckian`. The random number generators' state is not recorded, so a restarted
 run continues the search rather than reproducing the run that would have
 happened.
 
@@ -695,9 +785,10 @@ However many genomes a run evaluates, its directory holds the same files:
 
 Every evaluated genome is recorded, including those discarded as duplicates of a
 better genome. Genome 1, the empty seed circuit every initial genome is mutated
-from, is not: it is never evaluated, so it has no fitness and does not
-count towards `--number_genomes` (the viewer labels it as the seed wherever it
-appears as a parent).
+from, is never evaluated (no fitness) and does not count towards
+`--number_genomes`, but newer runs **stub-archive** it so parent links resolve;
+the viewer still labels it as the seed wherever it appears as a parent. Older
+archives may omit the seed row entirely.
 
 Runs no longer write `best_fitness.*` / `best_target_metric.*` files beside the
 archive. The best genomes are shown in the dashboard (which can download any
@@ -768,12 +859,15 @@ a run offers no training metrics to chart. Reopening an older archive to continu
 run (`--restart`) adds the missing columns, which its earlier genomes leave empty;
 [`backfill_archive`](#backfill_archive) fills them in from the genomes' stored JSON. A
 discarded genome's row gives its `discard_reason`: `worse_than_population`,
-`duplicate_of_better` or `generated_before_repopulation`. The genome's JSON holds
+`worse_than_species`, `duplicate_of_better` or `generated_before_repopulation`.
+The genome's JSON holds
 the rest -- `timing` (when it was generated, when its evaluation started and
 finished, and when it was inserted, plus under MPI `request_wait_seconds`: how
 long its worker waited for it), `evaluated_by` (rank, host and process id),
 for island searches the `target_island_status` it was generated under (a
-`repopulating` island draws its parents from its best neighbor), and the genome a discarded
+`repopulating` island draws its parents from its best neighbor), for speciation
+searches the `species_id` it was assigned (also indexed as the summary
+`species` column), and the genome a discarded
 genome `lost_to`. [`exaqc_mcp`](#exaqc_mcp) exposes the
 same queries to an agent.
 
@@ -888,6 +982,21 @@ mpiexec -n 12 python3 -m src.examples.teacher \
     --out_dir ./artifacts/half_adder \
     steady_state --max_population_size 30
 ```
+
+**Script.** [`scripts/run_teacher.sh`](./scripts/run_teacher.sh) runs a search
+locally, configured by the [shared variables](#local-run-scripts) and these. It
+fixes `-ms uniform 1 3 -ps uniform 5 5` and crossover rates of `0.1` (binary,
+n-ary and exponential).
+
+| Variable | Default | Description |
+|---|---|---|
+| `TEACHER` | `half_adder` | `--teacher` |
+| `LOSS` | `fidelity` | `--loss`: `fidelity`, `angle`, `kl` or `mse` |
+| `NUMBER_GENOMES` | `1000` | `--number_genomes` |
+| `EPOCHS` | `30` | `--epochs` |
+| `IMPROVEMENT_CUTOFF` | `3` | `--improvement_cutoff` |
+| `BATCH_SIZE` | `8` | `--batch_size` |
+| `N_TRAINING_SAMPLES` / `N_VALIDATION_SAMPLES` | `64` / `64` | `--n_training_samples` / `--n_validation_samples` |
 
 **Teachers.** `identity`, `x_out4`, `bell_out`, `copy_in_to_out`,
 `parity012_to_out4`, `input_controlled_bell`, `2layer_out_block`, `grover`,
@@ -1058,6 +1167,52 @@ same fixed trainer settings: `--algo ppo --learning_rate 0.0005
 | `LOG_EVERY` | `1` | `--log_every` |
 | `EVAL_SEED` | `50` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
 
+#### Cluster speciation jobs
+
+[`scripts/submit_exaqc_speciation_rl_jobs.sh`](./scripts/submit_exaqc_speciation_rl_jobs.sh)
+queues one Slurm job per run of
+[`scripts/exaqc_speciation_rl_job.sh`](./scripts/exaqc_speciation_rl_job.sh).
+Each job is a `steady_state_speciation` reinforcement-learning search. Trainer
+defaults follow the Walker2d islands runs
+`exaqc_eval30_param_gates_*walker2d*` (`--algo ppo --learning_rate 0.0005
+--rollout_steps 2048 --max_steps 1000 --entropy_coef 0.015 --episodes 20
+--eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1 --log_every 1
+--improvement_cutoff 5 --train_vs_validation_bias 0.0 -qim u3 -qom probs
+--mutation_strategy uniform 1 3 --parent_strategy uniform 2 5`). The genome
+budget is `10000` rather than those runs' `50000`. Population defaults are 300
+genomes with at most 15 genomes per species (species count uncapped), threshold
+`3.0`, and the full three-term distance
+`c_s = 1`, `c_q = 0.4`, `c_c = 0.3` (structure full weight; quantum/classical
+active). Jobs use Slurm account `examm-rnn` on partition `tigris`, write under
+`/home/os9660/exaqc`, and activate `/home/os9660/envs/exaqc`. Capacity,
+per-species size, threshold and weights are part of the archive name, so two
+calibration cells do not resume each other.
+
+```
+sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
+C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_POPULATION_SIZE` | `300` | `--max_population_size` |
+| `MAX_SPECIES_SIZE` | `15` | `--max_species_size`; max genomes per species; full niches drop their worst (species count uncapped) |
+| `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (must be `> 0`) |
+| `C_S` / `C_Q` / `C_C` | `1` / `0.4` / `0.3` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
+| `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
+| `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
+| `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
+| `LOG_EVERY` | `1` | `--log_every` |
+| `NUMBER_GENOMES` | `10000` | `--number_genomes` |
+| `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+| `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
+| `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
+| `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
+| `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
+| `SLURM_ACCOUNT` / `SLURM_PARTITION` | `examm-rnn` / `tigris` | Override the job script's `#SBATCH -A` / `-p` |
+| `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
+| `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
+
 ### [`refine_genome`](./src/examples/refine_genome.py)
 
 Reloads one saved genome and trains it further — useful for giving the best
@@ -1076,6 +1231,7 @@ The stored hyperparameters are reused unchanged unless overridden.
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--set KEY=VALUE` | — | Override a stored hyperparameter; repeatable |
 | `--out_dir` | `artifacts` | Where the refined genome and diagram are written |
 | `--save_circuit` | on | Also write the architecture diagram |
@@ -1106,6 +1262,7 @@ python3 -m src.examples.evaluate --archive ./artifacts/mnist --genome_number 42 
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | Genome JSON |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--dataset` | *required* | `mnist`, `fashion_mnist`, `cifar10` |
 | `--data_dir` | `data` | Dataset location |
 | `--batch_size` | `32` | Evaluation batch size |
@@ -1129,6 +1286,7 @@ python3 -m src.examples.visualize_rl --archive ./artifacts/cartpole --genome_num
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON from the RL entry point, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--env` | from the genome | Override the environment |
 | `--episodes` | `3` | Episodes to play |
 | `--eval_policy` | `match` | Regime to roll out under: `match` replays the one the genome was scored under, or force `greedy` / `stochastic` |
@@ -1180,16 +1338,20 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   which would bury the handful of metrics anyone charts, so the pickers offer the
   shorter list until *all metrics* asks for the rest — nothing is hidden from a
   query, only from the dropdown. Genomes are colored by
-  insert type, operator family or island, with a line joining the genomes that
-  improved the best value and every parent-to-child link in the run (links fade
-  as they crowd the chart, so runs of tens of thousands of genomes stay legible).
+  insert type, operator family, island or species, with a line joining the
+  genomes that improved the best value and every parent-to-child link in the run
+  (links fade as they crowd the chart, so runs of tens of thousands of genomes
+  stay legible).
   Coloring by island gives each island its own color only while there are no
   more than seven; beyond that the chart colors around one *focus* island
   instead (a run with fewer islands can choose to as well). The focus follows
   the selected genome's island (the best genome's until one is selected) unless
   an island is picked from the *focus* menu. Its genomes get one color, the
   islands it draws parents from (its neighbors in `--topology`) a second, and
-  every other island is gray. The
+  every other island is gray. Coloring by species works the same way for a
+  speciation run (without neighbor highlighting, since species are not a fixed
+  graph): each species its own color while there are few enough, otherwise a
+  focus species versus the rest. The
   **Progress** view emphasizes the best-so-far line and the **Genealogy** view the
   links; either can highlight a genome's full lineage or hide genomes that had no
   children. On the right, a sortable, filterable table of the genomes that loads
@@ -1204,7 +1366,16 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   table: its diagram, training plot, fitness, gates,
   parents, children, ancestry graph and ready-to-run `refine_genome` /
   `visualize_rl` / `evaluate` commands, with a **Download JSON** button for the
-  genome itself. A **Metrics** tab lists whatever the genome recorded while
+  genome the population kept. A Baldwinian run also offers **Download learned
+  checkpoint**: that file is the trained phenotype (`learned/genome_<n>.json`),
+  and the diagram and training plot are drawn from it so they match the recorded
+  fitness. The default JSON is the birth genome. `evaluate` and `visualize_rl`
+  commands then pass `--learned_checkpoint`; `refine_genome` stays on the birth
+  genome, with a second command that refines the checkpoint. The run header
+  shows the inheritance mode. Lamarckian runs have no separate checkpoint; the
+  archived genome is already the trained one. An archive that does not record a
+  mode is shown as `lamarckian`. Speciation distance uses the retained genome
+  (learned weights under `lamarckian`, birth weights under `baldwinian`). A **Metrics** tab lists whatever the genome recorded while
   training, one table per series: per-epoch training and validation metrics for
   classification and teacher genomes, per-episode training and evaluation
   metrics for reinforcement learning. Nothing is hard-coded per task — nested
@@ -1225,7 +1396,15 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   other. Rings mark the chart's focus island and its neighbors, and clicking an
   island colors the chart around it. While a genome is selected (and *highlight
   selected lineage* is on), arrows show where its ancestry crossed between
-  islands. A **Timing** section shows whether the MPI master kept up with its
+  islands. A speciation run also has a **Species** section: the species laid
+  out in a circle, each node sized by how many genomes it holds and shaded by
+  its best value of the charted metric, with an edge for every genome created
+  in one species from a parent in another. The recorded `--species_threshold`,
+  capacity, inter-species parent rate and `c_s` / `c_q` / `c_c` sit under the
+  graph, then a table of each species' size and best genome. Clicking a species
+  colors the chart around it. While a genome is selected (and *highlight
+  selected lineage* is on), arrows show where its ancestry crossed between
+  species. A **Timing** section shows whether the MPI master kept up with its
   workers: the whole run's genomes per second, the master's busy and idle shares
   and the mean time of each of its steps and insertion parts, and the workers'
   wait share and each genome's mean wait, evaluation, generation and turnaround
@@ -1320,7 +1499,7 @@ run, and says when a run's archive predates timing; `training_gain_summary`
 reports how much training changed a run's genomes -- the distribution of
 `target_gain`, the shares of genomes training improved or left unchanged, and both
 by quartile of the inherited weights' score, optionally grouped by `insert_type`,
-`island` or `generated_by` -- and needs an archive of format 7, or an older one
+`island`, `species` or `generated_by` -- and needs an archive of format 7, or an older one
 brought up to date with [`backfill_archive`](#backfill_archive); `genome_metrics` returns a genome's
 recorded training history, each series keyed by its own epoch or episode column;
 `list_runs` leaves out each run's command line unless `include_command_line` is
@@ -1369,7 +1548,10 @@ Brings archives written before format 7 up to it, so older runs get the
 training-metric columns: `initial_metrics`, `best_metrics` and `last_metrics`, and
 `initial_fitness` with its generated `initial_loss`, `initial_target_metric` and
 `target_gain` (see [Working with a run's archive](#working-with-a-runs-archive)).
-Every genome's JSON is stored in the archive, so they are re-derived from it:
+It also fills the summary `species` column from each genome's
+`metadata["species_id"]` when a speciation run recorded one but the summary was
+left empty. Every genome's JSON is stored in the archive, so they are re-derived
+from it:
 
 ```
 python3 -m src.examples.backfill_archive ./artifacts/walker2d_1 ./artifacts/walker2d_2 --output_dir ./backfilled
@@ -1505,10 +1687,12 @@ run would execute:
 DRY_RUN=1 TAG=1 bash scripts/run_ppsn2026_classification.sh iris
 ```
 
-Quantum teacher imitation:
+Quantum teacher imitation (local script; there is no separate PPSN teacher
+wrapper):
 
 ```
-sh scripts/run_teacher.sh 1 10 half_adder ./2026_ppsn_exaqc/teacher
+BASE_DIR=./2026_ppsn_exaqc/teacher TEACHER=half_adder POPULATION=steady_state \
+    TAG=1 bash scripts/run_teacher.sh
 ```
 
 The results can then be processed into the tables of mutation and crossover

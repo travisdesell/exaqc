@@ -12,11 +12,13 @@ if TYPE_CHECKING:
     from src.utils.restart import RestartState
 
 #: Why a population strategy discarded a genome, recorded as its ``discard_reason``:
-#: it was worse than every genome a full population kept, it had the same enabled
-#: gates as a better genome already held, or it was generated for an island that was
-#: repopulated while it was being evaluated.
+#: it was worse than every genome a full population kept, it lost a full species'
+#: per-niche capacity check, it had the same enabled gates as a better genome
+#: already held, or it was generated for an island that was repopulated while it
+#: was being evaluated.
 DISCARD_REASONS = (
     "worse_than_population",
+    "worse_than_species",
     "duplicate_of_better",
     "generated_before_repopulation",
 )
@@ -52,6 +54,59 @@ def mark_discarded(
 
 
 class PopulationStrategy(ABC):
+    def note_removed(
+        self, genome: CircuitGenome, reason: str, lost_to: int | None = None
+    ) -> None:
+        """Records a genome that just left the retained population.
+
+        The newcomer is archived with its own insert outcome. A genome that was
+        already archived keeps that outcome: later removal is recorded
+        separately (``removed_reason`` / ``removed_lost_to``) and queued for
+        the archive. Current membership comes from population events.
+
+        Args:
+            genome: The genome removed from the retained population.
+            reason: One of :data:`DISCARD_REASONS`.
+            lost_to: The genome it lost to, when there is one.
+
+        Returns:
+            None. Sets removal metadata without changing ``insert_type``, and
+            queues the genome for the archive.
+
+        Raises:
+            ValueError: If ``reason`` is not one of :data:`DISCARD_REASONS`.
+        """
+
+        if reason not in DISCARD_REASONS:
+            raise ValueError(
+                f"Unknown discard reason {reason!r}; expected one of {DISCARD_REASONS}."
+            )
+        genome.metadata["removed_reason"] = reason
+        if lost_to is not None:
+            genome.metadata["removed_lost_to"] = int(lost_to)
+        pending = getattr(self, "_removed_from_population", None)
+        if pending is None:
+            pending = []
+            self._removed_from_population = pending
+        pending.append(
+            (
+                int(genome.genome_number),
+                reason,
+                None if lost_to is None else int(lost_to),
+            )
+        )
+
+    def take_removed(self) -> list[tuple[int, str, int | None]]:
+        """Returns and clears genomes removed from the population this insert.
+
+        Returns:
+            ``(genome_number, discard_reason, lost_to)`` for each removal since
+            the previous call.
+        """
+
+        pending = getattr(self, "_removed_from_population", None) or []
+        self._removed_from_population = []
+        return list(pending)
 
     @staticmethod
     def initialize_parser(parser: argparse.ArgumentParser) -> None:
@@ -59,9 +114,10 @@ class PopulationStrategy(ABC):
 
         Every entry point offers the same choice of how genomes are managed, as
         a required sub-command that in turn owns its own flags. This registers
-        the ``steady_state`` and ``islands`` sub-parsers and hands each to the
-        concrete strategy's own ``initialize_parser`` (so each class defines its
-        own constructor flags), keeping the entry points in sync.
+        the ``steady_state``, ``islands``, and ``steady_state_speciation``
+        sub-parsers and hands each to the concrete strategy's own
+        ``initialize_parser`` (so each class defines its own constructor
+        flags), keeping the entry points in sync.
 
         The concrete strategies are imported lazily because they subclass
         :class:`PopulationStrategy`; importing them at module load time would be
@@ -73,12 +129,14 @@ class PopulationStrategy(ABC):
 
         Returns:
             None. Mutates ``parser`` by adding a required ``population_strategy``
-            sub-command with ``steady_state`` and ``islands`` choices, each
-            carrying that strategy's own arguments.
+            sub-command with ``steady_state``, ``islands``, and
+            ``steady_state_speciation`` choices, each carrying that strategy's
+            own arguments.
         """
 
         from src.evolution.steady_state_islands import SteadyStateIslands
         from src.evolution.steady_state_population import SteadyStatePopulation
+        from src.evolution.steady_state_speciation import SteadyStateSpeciation
 
         populations = parser.add_subparsers(
             dest="population_strategy",
@@ -96,6 +154,12 @@ class PopulationStrategy(ABC):
                 "islands", help="Use multiple islands of steady state populations."
             )
         )
+        SteadyStateSpeciation.initialize_parser(
+            populations.add_parser(
+                "steady_state_speciation",
+                help="Use speciation over a global population.",
+            )
+        )
 
     @staticmethod
     def from_args(
@@ -104,8 +168,9 @@ class PopulationStrategy(ABC):
     ) -> "PopulationStrategy":
         """Builds the selected population strategy from parsed arguments.
 
-        Constructs a :class:`~src.evolution.steady_state_population.SteadyStatePopulation`
-        or :class:`~src.evolution.steady_state_islands.SteadyStateIslands` from
+        Constructs a :class:`~src.evolution.steady_state_population.SteadyStatePopulation`,
+        :class:`~src.evolution.steady_state_islands.SteadyStateIslands`, or
+        :class:`~src.evolution.steady_state_speciation.SteadyStateSpeciation` from
         the sub-command chosen by :meth:`initialize_parser` and its flags. A
         population strategy only selects and ranks genomes; everything written
         to disk goes through the run's
@@ -119,12 +184,17 @@ class PopulationStrategy(ABC):
 
         Returns:
             The constructed :class:`PopulationStrategy`.
+
+        Raises:
+            ValueError: If ``args.population_strategy`` is not a known
+                sub-command.
         """
 
         # Imported lazily: the concrete strategies subclass this class, so a
         # module-level import here would be circular.
         from src.evolution.steady_state_islands import SteadyStateIslands
         from src.evolution.steady_state_population import SteadyStatePopulation
+        from src.evolution.steady_state_speciation import SteadyStateSpeciation
 
         if args.population_strategy == "steady_state":
             return SteadyStatePopulation(
@@ -132,16 +202,41 @@ class PopulationStrategy(ABC):
                 compare=compare,
             )
 
-        return SteadyStateIslands(
-            n_islands=args.n_islands,
-            max_island_size=args.max_island_size,
-            genomes_before_extinction=args.genomes_before_extinction,
-            genomes_for_next_extinction=args.genomes_for_next_extinction,
-            islands_to_extinct=args.islands_to_extinct,
-            primary_parent=args.primary_parent,
-            intra_island_crossover_rate=args.intra_island_crossover_rate,
-            compare=compare,
-            topology=args.topology,
+        if args.population_strategy == "islands":
+            return SteadyStateIslands(
+                n_islands=args.n_islands,
+                max_island_size=args.max_island_size,
+                genomes_before_extinction=args.genomes_before_extinction,
+                genomes_for_next_extinction=args.genomes_for_next_extinction,
+                islands_to_extinct=args.islands_to_extinct,
+                primary_parent=args.primary_parent,
+                intra_island_crossover_rate=args.intra_island_crossover_rate,
+                compare=compare,
+                topology=args.topology,
+            )
+
+        if args.population_strategy == "steady_state_speciation":
+            # An omitted cap, including older archives that never recorded
+            # --max_species_size, follows global capacity.
+            max_species_size = getattr(args, "max_species_size", None)
+            if max_species_size is None:
+                max_species_size = args.max_population_size
+            population_cutoff = getattr(args, "population_cutoff", None)
+            return SteadyStateSpeciation(
+                max_population_size=args.max_population_size,
+                compare=compare,
+                species_threshold=args.species_threshold,
+                c_s=args.c_s,
+                c_q=args.c_q,
+                c_c=args.c_c,
+                inter_species_parent_rate=args.inter_species_parent_rate,
+                max_species_size=max_species_size,
+                population_cutoff=population_cutoff,
+            )
+
+        raise ValueError(
+            f"Unknown population strategy {args.population_strategy!r}; "
+            "expected 'steady_state', 'islands', or 'steady_state_speciation'."
         )
 
     @abstractmethod

@@ -37,6 +37,7 @@ from src.evolution.objective import evaluate_genome  # noqa: E402
 from src.evolution.population_strategy import PopulationStrategy  # noqa: E402
 from src.evolution.steady_state_islands import SteadyStateIslands  # noqa: E402
 from src.evolution.steady_state_population import SteadyStatePopulation  # noqa: E402
+from src.evolution.steady_state_speciation import SteadyStateSpeciation  # noqa: E402
 from src.utils.genome_archive import ARCHIVE_FILENAME, GenomeArchive  # noqa: E402
 
 
@@ -85,6 +86,44 @@ class FakeGenome:
         """
 
         return list(self.gates)
+
+    def get_historical_gate_innovations(self) -> list[int]:
+        """Returns sorted unique enabled innovation IDs for speciation distance.
+
+        This fake has no disabled gates, so the result is every stored ID.
+
+        Returns:
+            Sorted unique gate innovation numbers.
+        """
+
+        return sorted(set(self.gates))
+
+    def get_historical_gate_signature(self) -> frozenset[tuple[int, bool]]:
+        """Returns full ``(innovation, enabled)`` pairs for analysis helpers.
+
+        Returns:
+            Pairs of innovation number and enabled flag (all enabled here).
+        """
+
+        return frozenset((gate, True) for gate in self.gates)
+
+    def enabled_gate_parameters(self) -> dict[int, list[float]]:
+        """Returns no quantum parameters.
+
+        Returns:
+            An empty mapping, so speciation distance is structural only.
+        """
+
+        return {}
+
+    def classical_parameters(self) -> list[float]:
+        """Returns no classical parameters.
+
+        Returns:
+            An empty list, so the classical term of the distance is zero.
+        """
+
+        return []
 
 
 def compare(genome1: Any, genome2: Any) -> float:
@@ -147,7 +186,9 @@ def test_run_info_is_recorded_when_the_search_starts() -> None:
     """The archive learns the task, target and strategy of the run."""
 
     archive = MagicMock()
-    build_search(SteadyStatePopulation(max_population_size=4, compare=compare), archive)
+    search = build_search(
+        SteadyStatePopulation(max_population_size=4, compare=compare), archive
+    )
 
     archive.set_run_info.assert_called_once()
     info = archive.set_run_info.call_args.kwargs
@@ -173,6 +214,18 @@ def test_run_info_is_recorded_when_the_search_starts() -> None:
     # a single population has no islands to describe
     assert "island_topology" not in info
 
+    # unevaluated seed is stub-archived so parent links resolve
+    archive.add_genome.assert_called_once()
+    seed_call = archive.add_genome.call_args
+    assert seed_call.args[0] is search.initial_genome
+    assert seed_call.kwargs == {
+        "insertion": 0,
+        "island": None,
+        "species": None,
+        "learned_checkpoint": None,
+    }
+    assert search.initial_genome.metadata["insert_type"] == "seed"
+
 
 def test_island_topology_is_recorded_when_the_search_starts() -> None:
     """An island search records which islands each island draws parents from."""
@@ -187,6 +240,32 @@ def test_island_topology_is_recorded_when_the_search_starts() -> None:
     assert info["island_topology"] == {
         "topology": ["ring"],
         "neighbors": [[1, 2], [0, 2], [1, 0]],
+    }
+
+
+def test_speciation_config_is_recorded_when_the_search_starts() -> None:
+    """A speciation search records its fixed hyperparameters in run_info."""
+
+    archive = MagicMock()
+    population = SteadyStateSpeciation(
+        max_population_size=12,
+        max_species_size=8,
+        compare=compare,
+        species_threshold=0.4,
+        inter_species_parent_rate=0.2,
+    )
+    build_search(population, archive)
+
+    info = archive.set_run_info.call_args.kwargs
+    assert info["speciation"] == {
+        "max_population_size": 12,
+        "max_species_size": 8,
+        "population_cutoff": 12,
+        "species_threshold": 0.4,
+        "c_s": 1.0,
+        "c_q": 1.0,
+        "c_c": 1.0,
+        "inter_species_parent_rate": 0.2,
     }
 
 
@@ -232,6 +311,7 @@ def test_inserted_genomes_are_archived_in_insertion_order() -> None:
     search = build_search(
         SteadyStatePopulation(max_population_size=4, compare=compare), archive
     )
+    archive.reset_mock()
 
     genomes = [
         FakeGenome(1, loss=0.5, target_metric=0.5),
@@ -241,8 +321,20 @@ def test_inserted_genomes_are_archived_in_insertion_order() -> None:
         search.insert_genome(genome)
 
     assert archive.add_genome.call_args_list == [
-        call(genomes[0], insertion=1, island=None),
-        call(genomes[1], insertion=2, island=None),
+        call(
+            genomes[0],
+            insertion=1,
+            island=None,
+            species=None,
+            learned_checkpoint=None,
+        ),
+        call(
+            genomes[1],
+            insertion=2,
+            island=None,
+            species=None,
+            learned_checkpoint=None,
+        ),
     ]
     assert [
         recorded.kwargs["step"] for recorded in archive.record_population.call_args_list
@@ -386,7 +478,13 @@ def test_generated_genomes_record_when_and_under_what_island_status_they_were_br
     search.objective = objective
     search.run_for(10)
 
-    for recorded in archive.add_genome.call_args_list:
+    evaluated = [
+        recorded
+        for recorded in archive.add_genome.call_args_list
+        if recorded.kwargs["insertion"] > 0
+    ]
+    assert len(evaluated) == 10
+    for recorded in evaluated:
         genome, insertion = recorded.args[0], recorded.kwargs["insertion"]
         metadata = genome.metadata
         # evaluated serially, so each genome is inserted right after it is generated
@@ -410,6 +508,7 @@ def test_island_genomes_are_archived_with_their_island() -> None:
     archive = MagicMock()
     population = SteadyStateIslands(n_islands=2, max_island_size=3, compare=compare)
     search = build_search(population, archive)
+    archive.reset_mock()
 
     genomes = [
         FakeGenome(number, loss=float(number), target_metric=0.0)
@@ -427,6 +526,30 @@ def test_island_genomes_are_archived_with_their_island() -> None:
     # the population snapshot merges the islands into one ranking, best first
     snapshot = archive.record_population.call_args_list[-1].kwargs["population"]
     assert [genome.genome_number for genome in snapshot] == [1, 2, 3, 4]
+
+
+def test_speciation_genomes_are_archived_with_their_species() -> None:
+    """Speciation strategies record which species each genome was assigned to."""
+
+    archive = MagicMock()
+    population = SteadyStateSpeciation(
+        max_population_size=4, max_species_size=4, compare=compare
+    )
+    search = build_search(population, archive)
+    archive.reset_mock()
+
+    genomes = [
+        FakeGenome(number, loss=float(number), target_metric=0.0)
+        for number in range(1, 5)
+    ]
+    for genome in genomes:
+        search.insert_genome(genome)
+
+    species = [
+        recorded.kwargs["species"] for recorded in archive.add_genome.call_args_list
+    ]
+    assert [genome.metadata["species_id"] for genome in genomes] == species
+    assert all(value is not None for value in species)
 
 
 def test_get_population_returns_a_sorted_copy() -> None:
@@ -548,16 +671,28 @@ def test_a_real_search_writes_only_its_archive(tmp_path) -> None:
         # when and where each genome was created and evaluated is queryable
         rows = reader.connection.execute(
             "SELECT insertion, generated_at_insertion, evaluation_seconds, "
-            "evaluated_host, evaluated_rank FROM genomes"
+            "evaluated_host, evaluated_rank, insert_type FROM genomes"
         ).fetchall()
         assert rows
-        for insertion, generated_at, seconds, host, rank in rows:
+        for insertion, generated_at, seconds, host, rank, insert_type in rows:
+            if insert_type == "seed":
+                # Unevaluated seed stub: no generation/eval timing.
+                assert insertion == 0
+                continue
             assert 0 <= generated_at < insertion
             assert seconds >= 0
             assert host == platform.node()
             assert rank == 0
 
-    best_number = min(stored)
+    evaluated = {
+        number: genome
+        for number, genome in stored.items()
+        if (genome.get("metadata") or {}).get("insert_type") != "seed"
+    }
+    assert evaluated
+    # Objective sets loss = genome_number, so the best (lowest) loss is the
+    # smallest evaluated number. The unevaluated seed is excluded.
+    best_number = min(evaluated)
     restored = CircuitGenome.from_dict(stored[best_number])
     assert restored.task == "classification"
     # the best genome is found in the archive rather than in a best_fitness.json
