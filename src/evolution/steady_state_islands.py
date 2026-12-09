@@ -430,6 +430,9 @@ class SteadyStateIslands(PopulationStrategy):
             "target_island_id": target_island.id,
             # a repopulating island draws its parents from its best neighbor
             "target_island_status": target_island.status,
+            # breeding mode for the archive (mutation path; crossover sets
+            # intra-island / inter-island in get_parents instead)
+            "crossover_type": "mutation",
         }
 
         if target_island.status == "full":
