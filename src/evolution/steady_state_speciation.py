@@ -8,8 +8,11 @@ islands: two genomes with the same enabled innovation IDs compete for one
 slot (better fitness wins) before the distance is consulted. Species are
 examined in cyclic order from a rotating assignment cursor. A species that is
 already at ``max_species_size`` still accepts a join, then drops its worst
-member; the number of species is not capped. Parents are drawn round-robin
-within species, with a small inter-species rate. Global capacity is
+member; the number of species is not capped. Parents are drawn by choosing
+a focal species uniformly from those eligible for the operator (any non-empty
+species for mutation and inter-species crossover; a species with at least the
+requested parent count for intra-species crossover), with a small inter-species
+rate. Global capacity is
 ``max_population_size`` (existing eviction policy). This strategy does not
 subclass or modify islands.
 """
@@ -209,7 +212,6 @@ class SteadyStateSpeciation(PopulationStrategy):
         self.insertions = 0
         self.species_list: list[Species] = []
         self.next_species_id = 0
-        self.generation_species = 0
         self.assignment_species = 0
 
     def restore(self, state: "RestartState") -> None:
@@ -218,15 +220,15 @@ class SteadyStateSpeciation(PopulationStrategy):
         Each genome goes back to the species recorded in its ``species_id``
         metadata. Species ids are never reused, so ``next_species_id`` resumes
         after the highest species id in the archive, including species that
-        no longer have a member. The breeding and assignment cursors start
-        over (the same spirit as islands resetting ``current_island``).
+        no longer have a member. The assignment cursor starts over (the same
+        spirit as islands resetting ``current_island``).
 
         Args:
             state: The stopped run's state (see :mod:`src.utils.restart`).
 
         Returns:
             None. Rebuilds ``species_list``, restores the insertion count, and
-            resets the breeding and assignment cursors.
+            resets the assignment cursor.
 
         Raises:
             ValueError: If any genome in ``state.population`` lacks
@@ -265,7 +267,6 @@ class SteadyStateSpeciation(PopulationStrategy):
             highest = max(highest, int(archived))
         self.next_species_id = highest + 1
         self.insertions = state.inserted_genomes
-        self.generation_species = 0
         self.assignment_species = 0
 
         logger.info(
@@ -336,7 +337,7 @@ class SteadyStateSpeciation(PopulationStrategy):
     def get_parent(
         self, **kwargs: object
     ) -> tuple[CircuitGenome | None, dict[str, object] | None]:
-        """Returns one parent from the next non-empty species.
+        """Returns one parent from a uniformly chosen non-empty species.
 
         Args:
             **kwargs: Unused; accepted for the ``PopulationStrategy`` contract.
@@ -350,7 +351,6 @@ class SteadyStateSpeciation(PopulationStrategy):
         source = self._find_species(1)
         if source is None:
             return None, None
-        self._advance_past(source)
         return self.rng.choice(source.genomes), {"crossover_type": "mutation"}
 
     def get_parents(
@@ -358,13 +358,20 @@ class SteadyStateSpeciation(PopulationStrategy):
     ) -> tuple[list[CircuitGenome] | None, dict[str, object] | None]:
         """Returns ``n_parents`` unique genomes, sorted by fitness.
 
+        Inter-species crossover is attempted first when at least two species
+        are live, the population holds enough genomes, and the inter-species
+        rate draws. Its focal species is any non-empty species. Otherwise the
+        focal species is one with at least ``n_parents`` members. Either focal
+        species is drawn uniformly from that eligible pool.
+
         Args:
             n_parents: Number of parents requested.
             **kwargs: Unused; accepted for the ``PopulationStrategy`` contract.
 
         Returns:
             Sorted parents and intra/inter metadata (``crossover_type`` only),
-            or ``(None, None)``. Species membership is stamped on insert.
+            or ``(None, None)`` when no eligible species can supply them.
+            Species membership is stamped on insert.
 
         Raises:
             ValueError: If ``n_parents`` is less than 1.
@@ -372,11 +379,6 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         if n_parents < 1:
             raise ValueError("n_parents must be >= 1")
-        intra = self._find_species(n_parents)
-        source = intra if intra is not None else self._find_species(1)
-        if source is None:
-            return None, None
-        self._advance_past(source)
         total = len(self._all_genomes())
         inter_ok = (
             len(self.species_list) >= 2
@@ -384,10 +386,14 @@ class SteadyStateSpeciation(PopulationStrategy):
             and self.rng.random() < self.inter_species_parent_rate
         )
         if inter_ok:
+            source = self._find_species(1)
+            if source is None:
+                return None, None
             return self._inter_parents(source, n_parents)
-        if intra is None:
+        source = self._find_species(n_parents)
+        if source is None:
             return None, None
-        parents = self.rng.sample(intra.genomes, n_parents)
+        parents = self.rng.sample(source.genomes, n_parents)
         parents.sort(key=cmp_to_key(self.compare))
         return parents, {"crossover_type": "intra"}
 
@@ -458,35 +464,21 @@ class SteadyStateSpeciation(PopulationStrategy):
         return [genome for species in self.species_list for genome in species.genomes]
 
     def _find_species(self, min_size: int) -> Species | None:
-        """Finds the next round-robin species with at least ``min_size`` members.
+        """Draws one live species with at least ``min_size`` members.
 
         Args:
             min_size: Minimum member count.
 
         Returns:
-            The first matching species from the cursor, or ``None``.
+            A uniformly chosen eligible species, or ``None`` if none qualify.
         """
 
-        count = len(self.species_list)
-        for offset in range(count):
-            species = self.species_list[(self.generation_species + offset) % count]
-            if len(species.genomes) >= min_size:
-                return species
-        return None
-
-    def _advance_past(self, species: Species) -> None:
-        """Moves the round-robin cursor to the slot after ``species``.
-
-        Args:
-            species: The species that supplied parents for this request.
-
-        Returns:
-            None. Mutates ``generation_species``.
-        """
-
-        self.generation_species = (self.species_list.index(species) + 1) % len(
-            self.species_list
-        )
+        eligible = [
+            species for species in self.species_list if len(species.genomes) >= min_size
+        ]
+        if not eligible:
+            return None
+        return self.rng.choice(eligible)
 
     def _species_of(self, genome: CircuitGenome) -> Species | None:
         """Returns the species that currently holds ``genome``.
@@ -504,28 +496,22 @@ class SteadyStateSpeciation(PopulationStrategy):
         return None
 
     def _drop_species_at(self, index: int) -> None:
-        """Deletes the species at ``index`` and repairs the round-robin cursors.
+        """Deletes the species at ``index`` and repairs the assignment cursor.
 
         Args:
             index: List position of the species to remove.
 
         Returns:
-            None. Mutates ``species_list``, ``generation_species``, and
-            ``assignment_species``.
+            None. Mutates ``species_list`` and ``assignment_species``.
         """
 
         del self.species_list[index]
         if not self.species_list:
-            self.generation_species = 0
             self.assignment_species = 0
             return
-        if index < self.generation_species:
-            self.generation_species -= 1
         if index < self.assignment_species:
             self.assignment_species -= 1
-        length = len(self.species_list)
-        self.generation_species %= length
-        self.assignment_species %= length
+        self.assignment_species %= len(self.species_list)
 
     def _remove_member(self, genome: CircuitGenome) -> None:
         """Removes ``genome`` and drops its species if emptied.
@@ -644,9 +630,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         self.assignment_species = (start + 1) % len(self.species_list)
         return created, "created", None
 
-    def _evict_from_species(
-        self, species: Species, candidate: CircuitGenome
-    ) -> bool:
+    def _evict_from_species(self, species: Species, candidate: CircuitGenome) -> bool:
         """Removes the worst member so ``species`` fits ``max_species_size``.
 
         Args:
@@ -658,9 +642,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         """
 
         while len(species.genomes) > self.max_species_size:
-            ordered = sorted(
-                species.genomes, key=cmp_to_key(self._eviction_compare)
-            )
+            ordered = sorted(species.genomes, key=cmp_to_key(self._eviction_compare))
             victim = ordered[-1]
             self._remove_member(victim)
             if victim is candidate:

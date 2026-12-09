@@ -397,8 +397,12 @@ same duplicate rule as steady state and islands: two genomes with the same
 resident; worse is discarded). Disabled genes do not affect that check. The
 distance is taken from the parameters the population retained: learned weights
 under `lamarckian`, birth weights under `baldwinian`.
-Parents are drawn round-robin within a species, with a
-small chance of inter-species crossover. Each species holds at most
+Parents are drawn by choosing a focal species uniformly from the live
+species eligible for the operator: any non-empty species for mutation and
+for inter-species crossover, and a species with at least the requested parent
+count for intra-species crossover. There is a small chance of inter-species
+crossover. Offspring are still assigned by examining species in cyclic order.
+Each species holds at most
 `--max_species_size` genomes (joining a full niche drops that species' worst
 member); global capacity is `--max_population_size` (worst non-singleton
 members are preferred for eviction). The number of live species is not capped.

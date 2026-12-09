@@ -440,7 +440,7 @@ def test_restore_rebuilds_species_from_metadata() -> None:
     )
     assert len(restored.species_list) == 2
     assert restored.insertions == 3
-    assert restored.generation_species == 0
+    assert restored.assignment_species == 0
     assert (
         restored.next_species_id == max(s.species_id for s in restored.species_list) + 1
     )
@@ -607,25 +607,99 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
         tiny.get_parents(0)
 
 
-def test_round_robin_cursor_and_species_deletion() -> None:
-    """The breeding cursor rotates and is repaired when species disappear."""
+def test_mutation_parents_sample_live_species_uniformly() -> None:
+    """Mutation parents are drawn across live species, not in list order."""
 
-    # Default 0.5 keeps these three histories in separate species.
     pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
     pop.insert_genome(compatible(1, 0.1, 0))
     pop.insert_genome(distant(2, 0.2, (10, 20)))
     pop.insert_genome(distant(3, 0.3, (30, 40)))
-    first, _ = pop.get_parent()
-    second, _ = pop.get_parent()
-    third, _ = pop.get_parent()
-    assert {first.genome_number, second.genome_number, third.genome_number} == {1, 2, 3}
+    draws = 3000
+    counts = {1: 0, 2: 0, 3: 0}
+    for _ in range(draws):
+        parent, metadata = pop.get_parent()
+        assert metadata == {"crossover_type": "mutation"}
+        counts[parent.genome_number] += 1
+    assert set(counts) == {1, 2, 3}
+    for count in counts.values():
+        assert count > draws * 0.2
 
-    pop.generation_species = 2
+
+def test_intra_parents_require_a_species_large_enough() -> None:
+    """Within-species crossover uses only a species that can supply every parent."""
+
+    pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
+    large_numbers = {1, 2, 3}
+    for genome in (
+        compatible(1, 0.3, 0),
+        compatible(2, 0.1, 1),
+        compatible(3, 0.2, 2),
+        distant(4, 0.4, (10, 20)),
+    ):
+        pop.insert_genome(genome)
+    assert len(pop.species_list) == 2
+    for _ in range(30):
+        parents, metadata = pop.get_parents(2)
+        assert metadata == {"crossover_type": "intra"}
+        assert {genome.genome_number for genome in parents} <= large_numbers
+        assert parents[0].fitness["loss"] <= parents[1].fitness["loss"]
+    assert pop.get_parents(4) == (None, None)
+
+
+def test_inter_focal_can_be_a_singleton() -> None:
+    """Between-species crossover may start from a one-member species."""
+
+    pop = make_pop(inter_species_parent_rate=1.0, rng_seed=0)
+    for genome in (
+        compatible(1, 0.1, 0),
+        compatible(2, 0.2, 1),
+        compatible(3, 0.3, 2),
+        distant(4, 0.4, (10, 20)),
+    ):
+        pop.insert_genome(genome)
+    assert len(pop.species_list) == 2
+    focal_sizes: list[int] = []
+    real_inter = pop._inter_parents
+
+    def record_focal(
+        source: Species, n_parents: int
+    ) -> tuple[list[MockGenome], dict[str, object]]:
+        """Records the focal species size, then builds the inter parent set.
+
+        Args:
+            source: Focal species chosen for this request.
+            n_parents: Number of parents requested.
+
+        Returns:
+            The parents and metadata from the real inter-species builder.
+        """
+
+        focal_sizes.append(len(source.genomes))
+        return real_inter(source, n_parents)
+
+    pop._inter_parents = record_focal  # type: ignore[method-assign]
+    for _ in range(400):
+        parents, metadata = pop.get_parents(2)
+        assert metadata["crossover_type"] == "inter"
+        assert len({id(genome) for genome in parents}) == 2
+    assert 1 in focal_sizes
+    assert max(focal_sizes) >= 2
+
+
+def test_species_deletion_repairs_assignment_cursor() -> None:
+    """Deleting a species repairs the assignment cursor and does not reuse its id."""
+
+    pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
+    pop.insert_genome(compatible(1, 0.1, 0))
+    pop.insert_genome(distant(2, 0.2, (10, 20)))
+    pop.insert_genome(distant(3, 0.3, (30, 40)))
+    pop.assignment_species = 2
     pop._drop_species_at(0)
-    assert pop.generation_species == 1
-    pop.generation_species = 1
+    assert pop.assignment_species == 1
+    pop.assignment_species = 1
     deleted_id = pop.species_list[1].species_id
     pop._drop_species_at(1)
+    assert pop.assignment_species == 0
     assert deleted_id not in {species.species_id for species in pop.species_list}
     created = distant(9, 0.9, (90, 91))
     pop.insert_genome(created)
