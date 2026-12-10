@@ -1344,7 +1344,7 @@ each other. A change to the episode or step budget needs a new tag as well:
 `--restart` rebuilds from the archive, not from the new command line.
 
 ```
-sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 5 walker walker2d 4 3
+sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 1 walker walker2d 4 3
 ```
 
 | Variable | Default | Description |

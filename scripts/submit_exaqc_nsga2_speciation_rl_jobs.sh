@@ -7,7 +7,7 @@
 #
 # for example:
 #
-#   sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 5 walker walker2d 4 3
+#   sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 1 walker walker2d 4 3
 #
 # Each job runs scripts/exaqc_nsga2_speciation_rl_job.sh on account examm-rnn,
 # partition tigris. That script is separate from the PPO steady-state jobs in
@@ -70,7 +70,7 @@ usage: sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh <min_run> <max_run> <
   output_qubits  qubits the circuit hands the decoder
 
 examples:
-  sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 5 walker walker2d 4 3
+  sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 1 walker walker2d 4 3
 
 environment variables (all optional; see the comments at the top of this script):
   MAX_POPULATION_SIZE, MAX_SPECIES_SIZE, POPULATION_CUTOFF, SPECIES_THRESHOLD,
