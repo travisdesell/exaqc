@@ -58,6 +58,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [teacher](#teacher)
   - [reinforcement_learning](#reinforcement_learning)
     - [Cluster speciation jobs](#cluster-speciation-jobs)
+    - [Cluster NSGA-II speciation jobs](#cluster-nsga-ii-speciation-jobs)
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
   - [visualize_rl](#visualize_rl)
@@ -1310,6 +1311,54 @@ C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
 | `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
+| `LOG_EVERY` | `1` | `--log_every` |
+| `NUMBER_GENOMES` | `10000` | `--number_genomes` |
+| `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+| `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
+| `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
+| `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
+| `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
+| `SLURM_ACCOUNT` / `SLURM_PARTITION` | `examm-rnn` / `tigris` | Override the job script's `#SBATCH -A` / `-p` |
+| `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
+| `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
+
+#### Cluster NSGA-II speciation jobs
+
+[`scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh`](./scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh)
+queues one Slurm job per run of
+[`scripts/exaqc_nsga2_speciation_rl_job.sh`](./scripts/exaqc_nsga2_speciation_rl_job.sh).
+Each job is an `nsga2_speciation` reinforcement-learning search on the four
+objectives `eval_return_mean:-1`, `eval_return_std:1`, `n_parameters:1`, and
+`n_gates:1`. It is separate from the PPO `steady_state_speciation` jobs above.
+Trainer defaults follow the local Walker2d four-objective run (`--algo reinforce
+--learning_rate 0.01 --max_steps 250 --episodes 7 --eval_episodes 7
+--improvement_cutoff 7 --train_vs_validation_bias 0.1 --log_every 1
+--eval_seed 1000 --mutation_strategy uniform 1 8 --parent_strategy uniform 2 2
+-qim ry -qom probs`). The genome budget is `10000`. Population defaults are
+10000 genomes, at most 30 per species, crossover after 200 genomes, threshold
+`3.0`, and distance weights `c_s = 1`, `c_q = 1`, `c_c = 1`. Jobs use Slurm
+account `examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`,
+and activate `/home/os9660/envs/exaqc`. Capacity, per-species size, cutoff,
+threshold and weights are part of the archive name, so two cells do not resume
+each other. A change to the episode or step budget needs a new tag as well:
+`--restart` rebuilds from the archive, not from the new command line.
+
+```
+sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 5 walker walker2d 4 3
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_POPULATION_SIZE` | `10000` | `--max_population_size` |
+| `MAX_SPECIES_SIZE` | `30` | `--max_species_size` |
+| `POPULATION_CUTOFF` | `200` | `--population_cutoff`; genomes before crossover |
+| `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (must be `> 0`) |
+| `C_S` / `C_Q` / `C_C` | `1` / `1` / `1` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
+| `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
+| `EPISODES` | `7` | `--episodes` |
+| `EVAL_EPISODES` | `7` | `--eval_episodes` |
+| `MAX_STEPS` | `250` | `--max_steps` |
+| `IMPROVEMENT_CUTOFF` | `7` | `--improvement_cutoff`; 0 disables early stopping |
 | `LOG_EVERY` | `1` | `--log_every` |
 | `NUMBER_GENOMES` | `10000` | `--number_genomes` |
 | `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
