@@ -78,6 +78,10 @@ GATE_FIELDS = ("method_name", "qubits", "depth", "parameters", "enabled")
 #: insertion per run.
 MAX_COMPARISON_POINTS = 500
 
+#: How many objectives the dashboard argument accepts. One is a normal ranking.
+#: Two to four are ranked with NSGA-II.
+MAX_OBJECTIVES = 4
+
 #: The MPI master's idle phase, as ``master_timing`` records it; every other
 #: phase it records is time spent busy (see ``src.evolution.master_worker``).
 MASTER_IDLE_PHASE = "idle"
@@ -492,6 +496,90 @@ def higher_is_better(
     return "loss" not in key.lower()
 
 
+def ranking_mode(objectives: Sequence[dict[str, Any]]) -> str:
+    """Chooses how a run is ranked from how many objectives it has.
+
+    Args:
+        objectives: Objectives from :func:`objective_specs`.
+
+    Returns:
+        ``"nsga2"`` when there are two or more objectives, ``"scalar"``
+        otherwise. A single objective keeps the usual best-value ordering.
+    """
+
+    return "nsga2" if len(objectives) >= 2 else "scalar"
+
+
+def _minimization_vector(
+    fitness: dict[str, Any], objectives: Sequence[dict[str, Any]]
+) -> list[float]:
+    """Turns one fitness dict into a minimization value per objective.
+
+    Args:
+        fitness: The genome's fitness.
+        objectives: Objectives from :func:`objective_specs`.
+
+    Returns:
+        One minimization value per objective. A missing or non-finite value
+        is positive infinity, the worst minimization value.
+    """
+
+    values: list[float] = []
+    for objective in objectives:
+        raw = fitness.get(str(objective["name"]))
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            values.append(math.inf)
+            continue
+        numeric = float(raw)
+        if not math.isfinite(numeric):
+            values.append(math.inf)
+            continue
+        values.append(float(objective["sign"]) * numeric)
+    return values
+
+
+def _crowding_distances(vectors: Sequence[Sequence[float]]) -> list[float | None]:
+    """Returns NSGA-II crowding distance for one front.
+
+    Args:
+        vectors: Minimization vectors of the genomes on the front, one per
+            genome.
+
+    Returns:
+        One distance per vector. ``None`` stands for an infinite distance:
+        a front of two or fewer genomes, and each objective's boundary
+        genomes. A non-finite objective span is skipped.
+    """
+
+    count = len(vectors)
+    if count == 0:
+        return []
+    if count <= 2:
+        return [None] * count
+
+    distances = [0.0] * count
+    width = len(vectors[0])
+    for objective in range(width):
+        order = sorted(range(count), key=lambda index: vectors[index][objective])
+        distances[order[0]] = math.inf
+        distances[order[-1]] = math.inf
+        low = vectors[order[0]][objective]
+        high = vectors[order[-1]][objective]
+        if not math.isfinite(low) or not math.isfinite(high):
+            continue
+        span = high - low
+        if math.isclose(span, 0.0):
+            continue
+        for position in range(1, count - 1):
+            index = order[position]
+            if math.isinf(distances[index]):
+                continue
+            previous = vectors[order[position - 1]][objective]
+            following = vectors[order[position + 1]][objective]
+            distances[index] += (following - previous) / span
+    return [None if math.isinf(distance) else distance for distance in distances]
+
+
 def pareto_front(
     genomes: Sequence[tuple[int, dict[str, Any]]],
     objectives: Sequence[dict[str, Any]],
@@ -508,41 +596,23 @@ def pareto_front(
         objectives: Objectives from :func:`objective_specs`.
 
     Returns:
-        The front, each entry ``genome_number`` and the objective ``fitness``
-        values, ordered by the first objective's minimization value and then
-        genome number. Empty when there are no objectives.
+        The front, each entry ``genome_number``, the objective ``fitness``
+        values and ``crowding_distance`` (``None`` when the distance is
+        infinite), ordered by the first objective's minimization value and
+        then genome number. Empty when there are no objectives.
     """
 
     if not objectives or not genomes:
         return []
 
     names = [str(objective["name"]) for objective in objectives]
-
-    def minimization(fitness: dict[str, Any]) -> list[float]:
-        """Turns one fitness dict into minimization values.
-
-        Args:
-            fitness: The genome's fitness.
-
-        Returns:
-            One minimization value per objective.
-        """
-
-        values: list[float] = []
-        for objective in objectives:
-            raw = fitness.get(str(objective["name"]))
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                values.append(math.inf)
-                continue
-            numeric = float(raw)
-            if not math.isfinite(numeric):
-                values.append(math.inf)
-                continue
-            values.append(float(objective["sign"]) * numeric)
-        return values
-
     vectors = [
-        (int(number), minimization(fitness if isinstance(fitness, dict) else {}))
+        (
+            int(number),
+            _minimization_vector(
+                fitness if isinstance(fitness, dict) else {}, objectives
+            ),
+        )
         for number, fitness in genomes
     ]
     front: list[tuple[int, list[float]]] = []
@@ -564,6 +634,7 @@ def pareto_front(
             front.append((number, left))
 
     front.sort(key=lambda item: (*item[1], item[0]))
+    crowding = _crowding_distances([vector for _, vector in front])
     fitness_by_number = {
         int(number): fitness if isinstance(fitness, dict) else {}
         for number, fitness in genomes
@@ -572,38 +643,189 @@ def pareto_front(
         {
             "genome_number": number,
             "fitness": {name: fitness_by_number[number].get(name) for name in names},
+            "crowding_distance": crowding[index],
         }
-        for number, _ in front
+        for index, (number, _) in enumerate(front)
     ]
 
 
-def pareto_front_from(
-    reader: GenomeArchive,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Reads a run's objectives and the non-dominated genomes they define.
+def _fitness_rows(reader: GenomeArchive) -> list[tuple[int, dict[str, Any]]]:
+    """Reads every genome's fitness from an archive.
 
     Args:
         reader: The run's archive, opened for reading.
 
     Returns:
-        The objective specs and the Pareto front. Both are empty when the run
-        did not record objectives.
+        ``(genome number, fitness dict)`` pairs. A fitness value that is not
+        a JSON object becomes an empty dict.
     """
 
-    objectives = objective_specs(reader.run_info().get("arguments"))
-    if not objectives:
-        return [], []
+    return [(number, fitness) for number, fitness, _, _ in _selection_rows(reader)]
 
-    genomes: list[tuple[int, dict[str, Any]]] = []
-    for number, fitness_json in reader.connection.execute(
-        "SELECT genome_number, fitness FROM genomes"
+
+def _selection_rows(
+    reader: GenomeArchive,
+) -> list[tuple[int, dict[str, Any], int | None, bool]]:
+    """Reads fitness, species, and whether each genome is still retained.
+
+    Args:
+        reader: The run's archive, opened for reading.
+
+    Returns:
+        ``(genome number, fitness dict, species or None, retained)`` tuples in
+        genome-number order. A fitness value that is not a JSON object becomes
+        an empty dict. When the archive recorded no population changes, every
+        genome is retained, matching :meth:`GenomeArchive.points`.
+    """
+
+    species_sql = "species" if "species" in reader.genome_columns else "NULL"
+    has_events = (
+        reader.connection.execute("SELECT 1 FROM population_events LIMIT 1").fetchone()
+        is not None
+    )
+    members = set(reader.population_at()) if has_events else None
+    rows: list[tuple[int, dict[str, Any], int | None, bool]] = []
+    for number, fitness_json, species in reader.connection.execute(
+        f"SELECT genome_number, fitness, {species_sql} FROM genomes "
+        "ORDER BY genome_number"
     ):
         try:
             fitness = json.loads(fitness_json) if isinstance(fitness_json, str) else {}
         except json.JSONDecodeError:
             fitness = {}
-        genomes.append((int(number), fitness if isinstance(fitness, dict) else {}))
-    return objectives, pareto_front(genomes, objectives)
+        if not isinstance(fitness, dict):
+            fitness = {}
+        species_id = None if species is None else int(species)
+        retained = True if members is None else int(number) in members
+        rows.append((int(number), fitness, species_id, retained))
+    return rows
+
+
+def pareto_front_from(
+    reader: GenomeArchive,
+    objectives: Sequence[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Reads a run's objectives and the non-dominated genomes they define.
+
+    Args:
+        reader: The run's archive, opened for reading.
+        objectives: Objectives to rank by. The run's recorded objectives are
+            used when this is omitted.
+
+    Returns:
+        The objective specs and the Pareto front. The front is empty when
+        there are fewer than two objectives: one objective is a normal
+        ranking, not a front.
+    """
+
+    resolved = (
+        list(objectives)
+        if objectives is not None
+        else objective_specs(reader.run_info().get("arguments"))
+    )
+    if ranking_mode(resolved) != "nsga2":
+        return resolved, []
+    return resolved, pareto_front(_fitness_rows(reader), resolved)
+
+
+def selection_points(
+    genomes: Sequence[tuple[int, dict[str, Any]]],
+    objectives: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Ranks genomes with NSGA-II and returns parallel arrays for a chart.
+
+    Args:
+        genomes: ``(genome number, fitness dict)`` pairs.
+        objectives: Two or more objectives from :func:`objective_specs`.
+
+    Returns:
+        ``genome_number``, ``values`` (one list of raw objective values per
+        objective; missing values are ``None``), ``pareto_rank`` (zero is the
+        best front) and ``crowding_distance`` (``None`` when infinite). Empty
+        arrays when there are fewer than two objectives.
+    """
+
+    names = [str(objective["name"]) for objective in objectives]
+    empty: dict[str, Any] = {
+        "genome_number": [],
+        "values": [[] for _ in names],
+        "pareto_rank": [],
+        "crowding_distance": [],
+    }
+    if ranking_mode(objectives) != "nsga2" or not genomes:
+        return empty
+
+    vectors = [
+        _minimization_vector(fitness if isinstance(fitness, dict) else {}, objectives)
+        for _, fitness in genomes
+    ]
+    count = len(vectors)
+    dominates: list[list[int]] = [[] for _ in range(count)]
+    dominated_count = [0] * count
+    for left in range(count):
+        for right in range(left + 1, count):
+            left_values = vectors[left]
+            right_values = vectors[right]
+            left_no_worse = all(
+                candidate <= current
+                for candidate, current in zip(left_values, right_values)
+            )
+            left_better = any(
+                candidate < current
+                for candidate, current in zip(left_values, right_values)
+            )
+            right_no_worse = all(
+                candidate <= current
+                for candidate, current in zip(right_values, left_values)
+            )
+            right_better = any(
+                candidate < current
+                for candidate, current in zip(right_values, left_values)
+            )
+            if left_no_worse and left_better:
+                dominates[left].append(right)
+                dominated_count[right] += 1
+            elif right_no_worse and right_better:
+                dominates[right].append(left)
+                dominated_count[left] += 1
+
+    ranks = [0] * count
+    crowding: list[float | None] = [None] * count
+    front = [
+        index
+        for index, count_dominated in enumerate(dominated_count)
+        if count_dominated == 0
+    ]
+    rank = 0
+    while front:
+        for index in front:
+            ranks[index] = rank
+        for index, distance in zip(
+            front, _crowding_distances([vectors[index] for index in front])
+        ):
+            crowding[index] = distance
+        next_front: list[int] = []
+        for index in front:
+            for dominated in dominates[index]:
+                dominated_count[dominated] -= 1
+                if dominated_count[dominated] == 0:
+                    next_front.append(dominated)
+        front = next_front
+        rank += 1
+
+    values = [
+        [
+            fitness.get(name) if isinstance(fitness, dict) else None
+            for _, fitness in genomes
+        ]
+        for name in names
+    ]
+    return {
+        "genome_number": [number for number, _ in genomes],
+        "values": values,
+        "pareto_rank": ranks,
+        "crowding_distance": crowding,
+    }
 
 
 def json_safe(value: Any) -> Any:
@@ -1031,9 +1253,7 @@ def render_genome_image(
     from src.utils.genome_rendering import render_diagram_png, render_training_png
 
     with GenomeArchive.open_readonly(archive_path) as reader:
-        genome = CircuitGenome.from_dict(
-            genome_dict_for_render(reader, genome_number)
-        )
+        genome = CircuitGenome.from_dict(genome_dict_for_render(reader, genome_number))
 
     return (
         render_diagram_png(genome) if kind == "diagram" else render_training_png(genome)
@@ -1428,6 +1648,7 @@ class ArtifactViewer:
         registry: RunRegistry,
         renderer: RenderService,
         allow_annotations: bool = False,
+        objectives: Sequence[str] | None = None,
     ) -> None:
         """Creates the viewer.
 
@@ -1437,15 +1658,37 @@ class ArtifactViewer:
             allow_annotations: Whether notes and tags may be written. Reading them
                 is always allowed, and writing them changes only each run's
                 ``annotations.sqlite`` -- never its archive.
+            objectives: ``NAME:SIGN`` objectives to rank every run by. ``None``
+                uses the objectives each run recorded. One objective is a
+                normal ranking; two or more are NSGA-II.
         """
 
         self.registry = registry
         self.renderer = renderer
         self.allow_annotations = allow_annotations
+        self.objective_arguments = None if objectives is None else tuple(objectives)
         # what each archive's summary was read from, and the summary: a finished
         # run's never changes, and reading it can scan its genomes
         self._summaries: dict[str, tuple[tuple[int, ...], dict[str, Any]]] = {}
         self._summaries_lock = threading.Lock()
+        # NSGA-II ranks for a run, reused until that archive gains a genome.
+        self._selection_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self._selection_lock = threading.Lock()
+
+    def objectives_of(self, arguments: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Resolves the objectives a run is shown under.
+
+        Args:
+            arguments: The run's recorded command-line arguments, or ``None``.
+
+        Returns:
+            Objectives from the dashboard's ``--objectives`` when one was
+            given, otherwise the objectives the run recorded.
+        """
+
+        if self.objective_arguments is not None:
+            return objective_specs({"objectives": list(self.objective_arguments)})
+        return objective_specs(arguments)
 
     def run(self, index: int) -> Run:
         """Looks up a served run.
@@ -1548,8 +1791,12 @@ class ArtifactViewer:
             (parents of stored genomes that are not stored themselves, i.e. the
             seed genome), ``seed_genome_number`` from ``run_info`` when present,
             the ``island_topology`` an island search recorded (``None``
-            otherwise), the ``objectives`` a multi-objective run recorded and
-            the ``pareto_front`` they define (both empty otherwise), the
+            otherwise), the ``objectives`` it is ranked by, ``ranking``
+            (``"scalar"`` for none or one objective, ``"nsga2"`` for two or
+            more), ``objectives_source`` (``"dashboard"`` when ``--objectives``
+            was given, ``"run"`` when the run recorded them, ``"none"``
+            otherwise), the ``pareto_front`` (empty unless the ranking is
+            NSGA-II), the
             ``speciation`` config a speciation search recorded (``None``
             otherwise), ``inheritance`` (``mode`` and ``species_distance``;
             missing records are Lamarckian), and whether it recorded a search
@@ -1572,6 +1819,8 @@ class ArtifactViewer:
                 "seed_genome_number": None,
                 "island_topology": None,
                 "objectives": [],
+                "ranking": "scalar",
+                "objectives_source": "none",
                 "pareto_front": [],
                 "speciation": None,
                 "inheritance": {
@@ -1590,8 +1839,14 @@ class ArtifactViewer:
                 info = reader.run_info()
                 payload["seed_genome_number"] = info.get("seed_genome_number")
                 payload["island_topology"] = info.get("island_topology")
-                objectives, front = pareto_front_from(reader)
+                objectives = self.objectives_of(info.get("arguments"))
                 payload["objectives"] = objectives
+                payload["ranking"] = ranking_mode(objectives)
+                if self.objective_arguments is not None:
+                    payload["objectives_source"] = "dashboard"
+                elif objectives:
+                    payload["objectives_source"] = "run"
+                _, front = pareto_front_from(reader, objectives)
                 payload["pareto_front"] = front
                 payload["speciation"] = info.get("speciation")
                 payload["inheritance"] = inheritance_from_run_info(info)
@@ -1604,6 +1859,66 @@ class ArtifactViewer:
         payload["has_history"] = self._recorded_steps(run) > 0
         payload["annotations_enabled"] = self.allow_annotations
         return payload
+
+    def selection_payload(self, index: int) -> dict[str, Any]:
+        """Ranks a run's genomes for the NSGA-II chart.
+
+        Args:
+            index: The run's index.
+
+        Returns:
+            ``ranking``, ``objectives`` and parallel ``genome_number``,
+            ``values``, ``pareto_rank``, ``crowding_distance``, ``species``
+            and ``in_population`` arrays. ``pareto_rank`` ranks every evaluated
+            genome. ``species`` is each genome's species (``None`` when the
+            run did not speciate) and ``in_population`` is whether it is still
+            retained. A scalar ranking leaves the arrays empty. The result is
+            reused until the archive's genome count changes.
+
+        Raises:
+            KeyError: If there is no such run.
+        """
+
+        run = self.run(index)
+        with GenomeArchive.open_readonly(run.archive_path) as reader:
+            objectives = self.objectives_of(reader.run_info().get("arguments"))
+            ranking = ranking_mode(objectives)
+            if ranking != "nsga2":
+                return {
+                    "ranking": ranking,
+                    "objectives": objectives,
+                    "genome_number": [],
+                    "values": [],
+                    "pareto_rank": [],
+                    "crowding_distance": [],
+                    "species": [],
+                    "in_population": [],
+                }
+            stamp = (reader.count(), reader.max_genome_number())
+            key = (
+                run.archive_path,
+                stamp,
+                tuple((item["name"], item["sign"]) for item in objectives),
+            )
+            with self._selection_lock:
+                cached = self._selection_cache.get(key)
+            if cached is not None:
+                return cached
+            rows = _selection_rows(reader)
+            points = selection_points(
+                [(number, fitness) for number, fitness, _, _ in rows],
+                objectives,
+            )
+            points["species"] = [species for _, _, species, _ in rows]
+            points["in_population"] = [retained for _, _, _, retained in rows]
+            payload = {"ranking": ranking, "objectives": objectives, **points}
+            with self._selection_lock:
+                self._selection_cache[key] = payload
+                if len(self._selection_cache) > 8:
+                    oldest = next(iter(self._selection_cache))
+                    if oldest != key:
+                        del self._selection_cache[oldest]
+            return payload
 
     def _recorded_steps(self, run: Run) -> int:
         """Counts the population changes a run recorded.
@@ -1776,7 +2091,7 @@ class ArtifactViewer:
                     raise ValueError(
                         f"{chosen!r} was not recorded; available: {', '.join(available)}."
                     )
-                objectives = objective_specs(reader.run_info().get("arguments"))
+                objectives = self.objectives_of(reader.run_info().get("arguments"))
                 columns = reader.population_series(
                     chosen, higher_is_better=higher_is_better(chosen, objectives)
                 )
@@ -2048,7 +2363,10 @@ class ArtifactViewer:
         )
 
     def genome_json(self, index: int, genome_number: int) -> bytes:
-        """Returns a genome's JSON exactly as a genome file would hold it.
+        """Returns a genome's JSON as stored, in strict JSON.
+
+        Non-finite numbers, including an infinite crowding distance written by
+        an older archive, are emitted as ``null``.
 
         Args:
             index: The run's index.
@@ -2063,7 +2381,10 @@ class ArtifactViewer:
 
         with GenomeArchive.open_readonly(self.run(index).archive_path) as reader:
             return json.dumps(
-                reader.get_genome_dict(genome_number), ensure_ascii=False, indent=4
+                json_safe(reader.get_genome_dict(genome_number)),
+                ensure_ascii=False,
+                indent=4,
+                allow_nan=False,
             ).encode("utf-8")
 
     def genome_learned_json(self, index: int, genome_number: int) -> bytes:
@@ -2252,7 +2573,9 @@ class ArtifactViewer:
                     continue
                 try:
                     with GenomeArchive.open_readonly(run.archive_path) as reader:
-                        objectives = objective_specs(reader.run_info().get("arguments"))
+                        objectives = self.objectives_of(
+                            reader.run_info().get("arguments")
+                        )
                         series.append(
                             reader.population_series(
                                 charted,

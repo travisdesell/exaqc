@@ -424,6 +424,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 |---|---|---|
 | `--max_population_size` | `30` | Genomes retained across all species |
 | `--max_species_size` | `None` | Max genomes in any one species. When omitted, equals `--max_population_size`. An explicit value must be `<= --max_population_size`. Full niches drop their worst member (species count uncapped) |
+| `--population_cutoff` | `None` | Retained or evaluated genomes required before initialization ends and crossover begins. When omitted, equals `--max_population_size`. Must be `>= 1` and `<= --max_population_size` |
 | `--species_threshold` | `0.5` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
 | `--c_s` | `1.0` | Coefficient on the structural distance |
 | `--c_q` | `1.0` | Coefficient on the quantum angular distance |
@@ -970,10 +971,11 @@ runs the non-vision datasets locally, configured by the
 
 Evolves the same hybrid classifiers as [`classification`](#classification), but
 keeps a Pareto front with NSGA-II or NSGA-III instead of ranking genomes by one
-fitness. Every objective is minimized internally; pass `NAME:-1` to maximize
-and `NAME:1` to minimize. `loss` and `target_metric` (mean class accuracy) are
-always stored for the archive. Pareto ranking uses only the objectives named
-with `--objectives`.
+fitness. `nsga2_speciation` uses that same ranking inside each species and
+again across the whole population. Every objective is minimized internally;
+pass `NAME:-1` to maximize and `NAME:1` to minimize. `loss` and
+`target_metric` (mean class accuracy) are always stored for the archive.
+Pareto ranking uses only the objectives named with `--objectives`.
 
 ```
 python3 -m src.examples.classification_moo \
@@ -1023,6 +1025,31 @@ Topology values are the same as [`islands`](#islands).
 
 **`nsga3_islands`** — NSGA-III inside each island. Same arguments as
 `nsga2_islands`, plus `--reference_divisions` (default `8`).
+
+**`nsga2_speciation`** — speciation with NSGA-II ranking. A genome still joins
+the first species within the compatibility distance. Whenever a species or the
+whole population is ordered by fitness (who is dropped, which parent is best,
+the representative genome), that order is Pareto rank then crowding distance.
+Inside a species the rank is computed on that species alone, so a niche keeps
+its own front. Across the population the rank is global. Parents are still
+drawn uniformly from a uniformly chosen species; NSGA-II sorts them afterwards.
+
+```
+python3 -m src.examples.classification_moo \
+    --dataset iris --input_qubits 4 --output_qubits 2 --batch_size 3 \
+    --number_genomes 20 --epochs 1 \
+    --objectives mean_class_accuracy:-1 n_parameters:1 \
+    -ms uniform 1 1 -ps uniform 2 2 \
+    --out_dir ./artifacts/iris_nsga2_speciation \
+    nsga2_speciation --max_population_size 4 --max_species_size 2
+```
+
+Arguments are the [`steady_state_speciation`](#steady_state_speciation)
+arguments: `--max_population_size` (default `30`), `--max_species_size`
+(default `None`, then equal to `--max_population_size`), `--population_cutoff`
+(default `None`, then equal to `--max_population_size`), `--species_threshold`
+(default `0.5`), `--c_s` / `--c_q` / `--c_c` (each default `1.0`) and
+`--inter_species_parent_rate` (default `0.1`).
 
 ### [`teacher`](./src/examples/teacher.py)
 
@@ -1156,6 +1183,7 @@ environments work only with `reinforce`, `actor_critic`/`a2c` and `ppo`.
 | `--improvement_cutoff` | `30` | Episodes without an improved evaluation before stopping, 0 to disable |
 | `--ema_alpha` | `0.05` | Smoothing for the reported training return |
 | `--train_vs_validation_bias`, `-tvb` | `0.1` | Weight of the training return in fitness: `loss = -(tvb × training return + (1 − tvb) × evaluation return)` |
+| `--objectives` | `eval_return_mean:-1 eval_return_std:1 n_parameters:1 n_gates:1` | `nsga2_speciation` only. Each `NAME:SIGN`; `1` minimizes and `-1` maximizes. At least two. Names: `loss`, `target_metric`, `eval_return_mean`, `eval_return_std`, `train_return_mean`, `best_episode_return`, `n_parameters`, `n_gates`, and with `--eval_policy both` also `eval_greedy_return_mean` and `eval_stochastic_return_mean` |
 | `--training_seed` | random | Base seed for a genome's training episodes, PyTorch and NumPy. By default each genome draws its own (recorded as `training_seed` in its metadata), so genomes are not all trained on the same episodes; give a seed to train every genome on the same ones |
 | `--map_name` / `--is_slippery` | `4x4` / off | FrozenLake only |
 
@@ -1210,6 +1238,26 @@ ranked by `loss`, which weights the evaluation return (episodes on the
 best checkpoint) far above the smoothed training return by default: the training
 return is a short, noisy sample, so ranking mostly on it selects genomes that got
 lucky episodes rather than ones whose policies evaluate well.
+
+**`nsga2_speciation`** ranks with NSGA-II instead of that scalar `loss`. It
+takes the same flags as [`steady_state_speciation`](#steady_state_speciation),
+plus `--objectives NAME:SIGN` (sign `1` minimizes, `-1` maximizes). The default
+four conflict with each other: maximize `eval_return_mean`, and minimize
+`eval_return_std`, `n_parameters` and `n_gates`. A higher return then has to be
+paid for in consistency or in a larger circuit. `eval_greedy_return_mean` and
+`eval_stochastic_return_mean` are available only with `--eval_policy both`.
+
+```
+python3 -m src.examples.reinforcement_learning \
+    --env cartpole --algo reinforce --input_qubits 4 --output_qubits 2 \
+    --episodes 2 --eval_episodes 2 --max_steps 200 \
+    --number_genomes 10000 \
+    -ms uniform 1 1 -ps uniform 2 2 \
+    --out_dir ./artifacts/cartpole_nsga2_speciation \
+    nsga2_speciation --max_population_size 10000 --max_species_size 1000 \
+    --population_cutoff 200 \
+    --objectives eval_return_mean:-1 eval_return_std:1 n_parameters:1 n_gates:1
+```
 
 **Script.** [`scripts/run_rl.sh`](./scripts/run_rl.sh) runs a search locally,
 configured by the [shared variables](#local-run-scripts) and these. It is the
@@ -1368,6 +1416,8 @@ still going.
 ```
 python3 -m src.examples.exaqc_dashboard --runs ./artifacts/iris
 python3 -m src.examples.exaqc_dashboard --directory ./artifacts --groups iris wine
+python3 -m src.examples.exaqc_dashboard --runs ./artifacts/iris_nsga2_speciation \
+    --objectives mean_class_accuracy:-1 n_parameters:1
 ```
 
 Give the runs either as run output directories (`--runs`) or as a directory to
@@ -1389,8 +1439,11 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   *search progress* to hide it) above a chart of every genome, with genome number
   running down it and a chosen metric across it, better values to the right
   (so `loss` runs high to low and `target_metric` low to high). A
-  multi-objective run's `--objectives` signs set that direction for those keys,
-  so a minimized `n_parameters` also runs high to low. Neither chart is
+  run's objectives set that direction for those keys, so a minimized
+  `n_parameters` also runs high to low. Pass `--objectives` to rank every run
+  by those objectives instead of the ones each run recorded. One objective
+  (`loss:1`, for example) keeps this single-value chart and table. Two to four
+  objectives rank with NSGA-II. Neither chart is
   limited to fitness: both pick from the run's fitness keys, its genomes' circuit
   size and complexity (`n_enabled_gates`, `n_cnot`, `n_rot`) and any metric its
   task recorded while training, so a classification run can be charted by
@@ -1410,10 +1463,15 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   the selected genome's island (the best genome's until one is selected) unless
   an island is picked from the *focus* menu. Its genomes get one color, the
   islands it draws parents from (its neighbors in `--topology`) a second, and
-  every other island is gray. Coloring by species works the same way for a
-  speciation run (without neighbor highlighting, since species are not a fixed
-  graph): each species its own color while there are few enough, otherwise a
-  focus species versus the rest. The
+  every other island is gray. Coloring by species keeps every genome one color
+  while **all species** is selected: a run can have far more species than the
+  palette has colors.   Choosing one species from the *focus* menu (or clicking a
+  species in the Species section) colors that species and grays the rest, and
+  the best-so-far line follows that species instead of the whole run. Selecting
+  a genome does the same for its species and draws that genome's lineage
+  through the parents and children that are on the chart.
+  **selected genome's species** follows the selected genome, or the best genome
+  until one is selected. The
   **Progress** view emphasizes the best-so-far line and the **Genealogy** view the
   links; either can highlight a genome's full lineage or hide genomes that had no
   children. On the right, a sortable, filterable table of the genomes that loads
@@ -1449,11 +1507,21 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   an agent over MCP, by whom (if a name was given) and when. Notes are
   append-only; a removed tag disappears from the chips but its history (who added
   and removed it, and when) is kept. Adding either needs `--allow_annotations`;
-  without it they are shown read-only. A multi-objective run also has a
-  **Pareto front** section listing the genomes no other genome dominates on the
-  recorded objectives, each linked to that genome; selecting one shows the
-  Pareto rank, crowding distance and NSGA-III reference direction it had when
-  it was inserted. An island search also has an **Island
+  without it they are shown read-only. A run ranked on two to four objectives
+  (from its own recorded `--objectives`, or from the dashboard's `--objectives`)
+  shows an **NSGA-II** section after the genome chart. The chart
+  draws every genome still in the population. Two objectives are a 2D scatter
+  (better up and to the right). Three objectives are a surface mesh of the
+  front, with the rest of the population as points; drag rotates it. Four or
+  more objectives are parallel coordinates, one axis per objective, better
+  toward the top. The front is a normal line and later fronts are faint. With
+  **all species** selected, that picture is the global front in one color.
+  Choosing one species — from the chart's species focus, the species filter,
+  or the selected genome's species — redraws the local front of that species'
+  retained members and draws it in the species color. The genomes on the front are listed under the plot, folded until opened. One objective does not open that section; the page
+  charts and sorts by that objective. Selecting a genome still shows the Pareto
+  rank and crowding distance stored on it (infinite crowding is shown as
+  "infinite") and, for NSGA-III, its reference direction. An island search also has an **Island
   topology** section: its islands laid out by `--topology` (a tree as a
   hierarchy, a 2-D mesh as its grid, a star around its hub, a ring or fully
   connected graph as a circle, and a random graph by a force-directed layout),
@@ -1513,6 +1581,7 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
 | `--open_browser` | off | Open the page in a web browser once it is running |
 | `--mcp` | on | Also serve the [MCP interface](#exaqc_mcp) at `/mcp`, so an agent can query the same runs over the same port (`--no-mcp` turns it off) |
 | `--allow_annotations` | off | Let the page and its MCP interface write notes and tags, kept in each run's `annotations.sqlite` beside its archive (the archive itself is never written) |
+| `--objectives` | each run's recorded objectives | One to four `NAME:SIGN` objectives to rank every run by. `SIGN` is `-1` to maximize or `1` to minimize. One objective keeps the single-value charts; two to four rank with NSGA-II |
 | `--logging_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 
 The dashboard has no login: with `--allow_annotations`, anyone who can reach its

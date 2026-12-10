@@ -96,6 +96,16 @@ class SteadyStateSpeciation(PopulationStrategy):
             ),
         )
         parser.add_argument(
+            "--population_cutoff",
+            type=int,
+            default=None,
+            help=(
+                "Retained or evaluated genomes required before initialization "
+                "ends and crossover begins. When omitted, equals "
+                "--max_population_size. Must be >= 1 and <= --max_population_size."
+            ),
+        )
+        parser.add_argument(
             "--species_threshold",
             type=float,
             default=0.5,
@@ -143,6 +153,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         c_c: float = 1.0,
         inter_species_parent_rate: float = 0.1,
         max_species_size: int | None = None,
+        population_cutoff: int | None = None,
         rng_seed: int | None = None,
     ) -> None:
         """Creates a speciation population with global and per-species capacity.
@@ -183,6 +194,15 @@ class SteadyStateSpeciation(PopulationStrategy):
                 "max_species_size must be <= max_population_size "
                 f"({max_species_size} > {max_population_size})"
             )
+        if population_cutoff is None:
+            population_cutoff = max_population_size
+        if population_cutoff < 1:
+            raise ValueError("population_cutoff must be >= 1")
+        if population_cutoff > max_population_size:
+            raise ValueError(
+                "population_cutoff must be <= max_population_size "
+                f"({population_cutoff} > {max_population_size})"
+            )
         if not math.isfinite(species_threshold) or species_threshold <= 0.0:
             raise ValueError("species_threshold must be a finite number > 0")
         for name, coefficient in (
@@ -202,6 +222,7 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         self.max_population_size = max_population_size
         self.max_species_size = max_species_size
+        self.population_cutoff = population_cutoff
         self.compare = compare
         self.species_threshold = species_threshold
         self.c_s = float(c_s)
@@ -288,6 +309,7 @@ class SteadyStateSpeciation(PopulationStrategy):
             "speciation": {
                 "max_population_size": self.max_population_size,
                 "max_species_size": self.max_species_size,
+                "population_cutoff": self.population_cutoff,
                 "species_threshold": self.species_threshold,
                 "c_s": self.c_s,
                 "c_q": self.c_q,
@@ -300,7 +322,7 @@ class SteadyStateSpeciation(PopulationStrategy):
         """Returns whether new genomes should still be mutations of the seed.
 
         Initialization finishes when the retained population reaches
-        ``max_population_size``, or when that many candidates have been
+        ``population_cutoff``, or when that many candidates have been
         evaluated, whichever comes first. A species cap can replace its worst
         member forever, so the retained count alone would never finish.
 
@@ -308,9 +330,9 @@ class SteadyStateSpeciation(PopulationStrategy):
             True while the search is still filling the population from the seed.
         """
 
-        if len(self._all_genomes()) >= self.max_population_size:
+        if len(self._all_genomes()) >= self.population_cutoff:
             return False
-        return self.insertions < self.max_population_size
+        return self.insertions < self.population_cutoff
 
     def get_best_genome(self) -> CircuitGenome | None:
         """Returns the globally best retained genome, or ``None`` if empty.

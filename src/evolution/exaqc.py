@@ -393,10 +393,15 @@ class EXAQC:
                 learned_checkpoint=None,
             )
 
-    def validate_mutation_strategy(self, mutation_strategy: list[str]):
-        """
-        Validates that the mutation count strategy provided on the command line is
-        correctly formatted and specifies. Will report an error and quit if not.
+    def validate_mutation_strategy(self, mutation_strategy: list[str]) -> None:
+        """Checks that a mutation strategy is uniform or exponential.
+
+        Args:
+            mutation_strategy: The ``--mutation_strategy`` tokens. ``uniform``
+                needs a min and a max. ``exponential`` needs a scale.
+
+        Returns:
+            None. Exits the process when the strategy is not one of those forms.
         """
 
         if mutation_strategy[0] == "uniform":
@@ -518,12 +523,12 @@ class EXAQC:
         return hyperparameters
 
     def get_mutation_count(self) -> int:
-        """
-        Given the provided mutation strategy this will determine how many mutations
-        to perform for the current time mutation was selected.
+        """Chooses how many successful mutations the next child receives.
 
         Returns:
-            How many mutations to perform for the next child.
+            The mutation count. ``uniform`` draws an integer between its min and
+            max, inclusive. ``exponential`` draws from an exponential
+            distribution, at least 1 and at most 10.
         """
 
         if self.mutation_strategy[0] == "uniform":
@@ -907,9 +912,10 @@ class EXAQC:
         Returns:
             None. Stamps the genome's ``timing["inserted_at"]``, updates the
             population, ``inserted_genomes`` and ``target_metric_best_genome``,
-            writes to ``archive`` when one was given, and adds how long each
-            part took (``population``, ``archive``, ``population_events``) to
-            ``insert_timer``.
+            writes to ``archive`` when one was given, refreshes stored Pareto
+            ranks when a later insertion moves an already archived genome, and
+            adds how long each part took (``population``, ``archive``,
+            ``population_events``) to ``insert_timer``.
         """
 
         # when the master took the genome back, on the master's clock
@@ -923,9 +929,21 @@ class EXAQC:
                 if hasattr(self.population, "take_removed")
                 else []
             )
+            selection_updates = (
+                self.population.take_selection_updates()
+                if hasattr(self.population, "take_selection_updates")
+                else []
+            )
         self.inserted_genomes += 1
 
         if recorded is False:
+            # A declined genome is not archived, but a refresh may still have
+            # moved genomes that were archived earlier. Persist those and drop
+            # the queue so it cannot grow across insertions.
+            if self.archive is not None and selection_updates:
+                with self.insert_timer.time("archive"):
+                    for updated in selection_updates:
+                        self.archive.update_selection_metadata(updated)
             return
 
         # tracked for the search's own "new best" log lines
@@ -942,10 +960,10 @@ class EXAQC:
                 species=genome.metadata.get("species_id"),
                 learned_checkpoint=learned_checkpoint,
             )
+            for updated in selection_updates:
+                self.archive.update_selection_metadata(updated)
             for genome_number, reason, lost_to in removed:
-                self.archive.mark_no_longer_retained(
-                    genome_number, reason, lost_to
-                )
+                self.archive.mark_no_longer_retained(genome_number, reason, lost_to)
 
         with self.insert_timer.time("population_events"):
             self.archive.record_population(

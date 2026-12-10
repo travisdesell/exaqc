@@ -355,6 +355,22 @@
     return /loss/i.test(key);
   }
 
+  /** The run header's ranking: NSGA-II for two or more objectives, otherwise the one objective. */
+  function rankingLabel(summary) {
+    const objectives = summary.objectives || [];
+    const mode = summary.ranking || (objectives.length >= 2 ? "nsga2" : "scalar");
+    const source = summary.objectives_source === "dashboard" ? " · dashboard" : "";
+    if (mode === "nsga2") {
+      const names = objectives.map((objective) => `${objective.name} (${objective.direction})`).join(", ");
+      return h("span", {}, "ranking ", h("b", { text: `NSGA-II${source}` }), names ? ` · ${names}` : "");
+    }
+    if (objectives.length === 1) {
+      const objective = objectives[0];
+      return h("span", {}, "objective ", h("b", { text: `${objective.name} (${objective.direction})${source}` }));
+    }
+    return null;
+  }
+
   /** Formats a number compactly for tables and tooltips. */
   function formatNumber(value) {
     if (value === null || value === undefined) return "—";
@@ -482,7 +498,9 @@
    * operator family, island, or species. With a `focus` island or species
    * (`{island|species, neighbors}`), colors go to that partition (and, for
    * islands, the ones it draws parents from), with every other gray: listed
-   * focus first, but drawn gray first so the focus stays on top.
+   * focus first, but drawn gray first so the focus stays on top. Species
+   * without a focus stay one color: a run can have hundreds of species, and
+   * the palette cannot give each its own.
    */
   function categoriesFor(encoding, points, focus = null) {
     const muted = token("--text-muted");
@@ -508,9 +526,7 @@
     } else if (encoding === "family") {
       categories = Object.keys(FAMILY_SLOTS).map((family) => ({ key: family, label: family, color: familyColor(family) }));
     } else if (encoding === "species") {
-      const speciesIds = [...new Set((points.species || []).filter((id) => id !== null && id !== undefined))].sort((a, b) => a - b);
-      categories = speciesIds.slice(0, CATEGORICAL_SLOTS - 1).map((id, i) => ({ key: String(id), label: `species ${id}`, color: slotColor(i + 1) }));
-      if (speciesIds.length > CATEGORICAL_SLOTS - 1) categories.push({ key: "other", label: "other species", color: muted });
+      categories = [{ key: "all", label: "all species", color: slotColor(1) }];
     } else {
       const islands = [...new Set((points.island || []).filter((island) => island !== null))].sort((a, b) => a - b);
       categories = islands.slice(0, CATEGORICAL_SLOTS - 1).map((island, i) => ({ key: String(island), label: `island ${island}`, color: slotColor(i + 1) }));
@@ -540,9 +556,12 @@
       if (species === null || species === undefined) return "unknown";
       return species === focus.species ? "focus" : "other";
     }
+    if (encoding === "species") {
+      const species = points.species[i];
+      return species === null || species === undefined ? "unknown" : "all";
+    }
     if (encoding === "insert_type") key = points.insert_type[i];
     else if (encoding === "family") key = operatorFamily(points.operator[i]);
-    else if (encoding === "species") key = points.species[i] === null || points.species[i] === undefined ? null : String(points.species[i]);
     else key = points.island[i] === null ? null : String(points.island[i]);
     if (key === null || key === undefined) return "unknown";
     if (known.has(key)) return key;
@@ -820,8 +839,10 @@
 
     /**
      * The island or species the chart colors around when coloring by that
-     * partition, or null when each gets its own color: the pinned focus, or else
-     * the selected genome's value, falling back to the best plotted genome's.
+     * partition, or null when coloring is not narrowed to one of them. Islands
+     * then each get their own color. Species stay one color until a species is
+     * chosen. The pinned focus wins; otherwise the selected genome's value,
+     * falling back to the best plotted genome's.
      */
     function partitionFocus(indexOf, bestIndex) {
       if (config.encoding === "island") {
@@ -868,6 +889,13 @@
 
       // the partition focus can follow the best genome, so categories come after it is found
       const focus = partitionFocus(indexOf, bestIndex);
+      // A chosen species, or the selected genome's species, owns the best-so-far
+      // line. All species with nothing selected keeps the run-wide line.
+      let trackedSpecies = focus && focus.species !== undefined && focus.species !== null ? focus.species : null;
+      if (trackedSpecies === null && selected !== null && indexOf.has(selected) && points.species) {
+        const species = points.species[indexOf.get(selected)];
+        if (species !== null && species !== undefined) trackedSpecies = species;
+      }
       const categories = categoriesFor(config.encoding, points, focus);
       const known = new Set(categories.map((entry) => entry.key));
       const categoryIndex = new Map(categories.map((entry, i) => [entry.key, i]));
@@ -894,13 +922,16 @@
       }
 
       // The best-so-far line only has values at the genomes that improved on
-      // every earlier one, so it connects those genomes with straight lines.
+      // every earlier one in its scope, so it connects those genomes with
+      // straight lines. The scope is one species when a species or a genome is
+      // selected, and the whole run otherwise.
       const best = new Array(count).fill(null);
       let current = null;
       let visibleCount = 0;
       for (let i = 0; i < count; i++) {
         if (!visible[i]) continue;
         visibleCount++;
+        if (trackedSpecies !== null && points.species[i] !== trackedSpecies) continue;
         if (current === null || better(ys[i], current)) {
           current = ys[i];
           best[i] = current;
@@ -926,7 +957,25 @@
         }
       }
 
-      return { count, xs, ys, categories, category, visible, visibleCount, indexOf, parentsOf, childrenOf, edgesByFamily, data };
+      return { count, xs, ys, categories, category, visible, visibleCount, indexOf, parentsOf, childrenOf, edgesByFamily, trackedSpecies, data };
+    }
+
+    /**
+     * The selected genome's lineage limited to parents and children that are
+     * actually plotted. A parent such as the seed has no point, so that link
+     * cannot be drawn.
+     */
+    function plottedLineage() {
+      const edges = lineage();
+      if (!edges) return null;
+      const plotted = [];
+      for (const [parent, child] of edges) {
+        const p = model.indexOf.get(parent);
+        const c = model.indexOf.get(child);
+        if (p === undefined || c === undefined || model.ys[p] === null || model.ys[c] === null) continue;
+        plotted.push([p, c]);
+      }
+      return plotted.length ? plotted : null;
     }
 
     /** The selected genome's ancestors and descendants, and the links between them. */
@@ -999,7 +1048,7 @@
       const [minimumAlpha, maximumAlpha, coverage] = style.linkAlpha;
       const timesCovered = (visibleLength * lineWidth) / Math.max(width * height, 1);
       let alpha = Math.max(minimumAlpha, Math.min(maximumAlpha, coverage / Math.max(timesCovered, 1e-9)));
-      if (lineage()) alpha *= 0.5;
+      if (plottedLineage()) alpha *= 0.5;
 
       ctx.save();
       ctx.beginPath();
@@ -1027,15 +1076,12 @@
       ctx.rect(left, top, width, height);
       ctx.clip();
 
-      const edges = lineage();
+      const edges = plottedLineage();
       if (edges) {
         ctx.strokeStyle = token(style.lineageInk);
         ctx.lineWidth = style.lineageWidth * uPlot.pxRatio;
         ctx.beginPath();
-        for (const [parent, child] of edges) {
-          const p = model.indexOf.get(parent);
-          const c = model.indexOf.get(child);
-          if (p === undefined || c === undefined || model.ys[p] === null || model.ys[c] === null) continue;
+        for (const [p, c] of edges) {
           ctx.moveTo(...position(u, p, true));
           ctx.lineTo(...position(u, c, true));
         }
@@ -1126,8 +1172,9 @@
         .map((i) => (counts[i] ? legendItem(model.categories[i].color, `${model.categories[i].label} (${counts[i].toLocaleString()})`) : null))
         .filter(Boolean);
       const style = emphasis();
-      items.push(legendItem(token(style.bestInk), `best ${config.yKey} so far`, true));
-      if (model.edgesByFamily && config.highlightLineage) items.push(legendItem(token(style.lineageInk), "selected lineage", true));
+      const bestLabel = model.trackedSpecies === null || model.trackedSpecies === undefined ? `best ${config.yKey} so far` : `best ${config.yKey} in species ${model.trackedSpecies}`;
+      items.push(legendItem(token(style.bestInk), bestLabel, true));
+      if (plottedLineage()) items.push(legendItem(token(style.lineageInk), "selected lineage", true));
       if (model.edgesByFamily && config.encoding !== "family") {
         items.push(h("span", { class: "muted", text: "links:" }));
         for (const family of Object.keys(FAMILY_SLOTS)) {
@@ -1245,15 +1292,11 @@
         if (points) render();
       },
       setSelected(genome) {
-        // hiding dead ends always keeps the selected genome, and partition colors can follow it
-        const needsRebuild =
-          (config.hideDeadEnds && links) ||
-          (config.encoding === "island" && config.islandFocus === "selected") ||
-          (config.encoding === "species" && config.speciesFocus === "selected");
+        // The best-so-far line follows the selected genome's species, and dead
+        // ends plus partition colors can follow it too, so the chart is rebuilt.
         selected = genome;
         lineageCache = { genome: null, value: null };
-        if (needsRebuild && points) render();
-        else if (plot) plot.redraw(false, false);
+        if (points) render();
       },
       /** Re-fits the chart to the space left for it, e.g. after content above it changes height. */
       resize,
@@ -1421,6 +1464,8 @@
     setBreadcrumbs([{ label: "Runs", href: "#/" }, { label: run.name }]);
 
     const keys = run.fitness_keys || [];
+    const ranking = run.ranking || ((run.objectives || []).length >= 2 ? "nsga2" : "scalar");
+    const rankedObjectives = run.objectives || [];
     // archives written before runs recorded per-genome timing have no timing columns
     const recordsTiming = (run.metrics || []).includes("turnaround_seconds");
     const islandCount = run.filter_options && run.filter_options.island ? run.filter_options.island.length : 0;
@@ -1435,8 +1480,9 @@
       // what coloring by island colors: "each" island its own color (offered only while the
       // palette has a color per island), the "selected" genome's island, or a pinned island
       islandFocus: islandCount <= CATEGORICAL_SLOTS - 1 ? "each" : "selected",
-      // same focus choices for species coloring
-      speciesFocus: speciesCount <= CATEGORICAL_SLOTS - 1 ? "each" : "selected",
+      // "each" is one color for every species. "selected" follows the selected
+      // genome's species, and a number pins one species so it can be highlighted.
+      speciesFocus: "each",
       hideDeadEnds: false,
       highlightLineage: true,
       showHistory: true,
@@ -1473,6 +1519,16 @@
     // list until "all metrics" asks for the rest.
     const primaryMetrics = run.primary_metrics || [...keys, "n_gates", "n_enabled_gates", "n_parameters"];
     const allMetrics = run.metrics || primaryMetrics;
+    const leadObjective = rankedObjectives.length ? rankedObjectives[0].name : null;
+    const chartObjective =
+      leadObjective && (keys.includes(leadObjective) || primaryMetrics.includes(leadObjective) || allMetrics.includes(leadObjective))
+        ? leadObjective
+        : null;
+    if (chartObjective && (ranking === "nsga2" || rankedObjectives.length === 1)) {
+      state.yKey = chartObjective;
+      state.sort = chartObjective;
+      state.desc = !lowerIsBetter(chartObjective);
+    }
 
     /**
      * Builds the options for a metric picker.
@@ -1551,42 +1607,724 @@
         : null;
     // whether the MPI master kept up with its workers: loaded when opened, then refreshed as genomes arrive
     const timingNode = h("details", { class: "run-timing", ontoggle: () => loadTiming() }, h("summary", { text: "Timing" }), h("div"));
-    const paretoNode = (run.objectives || []).length
-      ? h("details", { class: "pareto-front", open: true }, h("summary", { text: "Pareto front" }), h("div"))
+    const paretoNode = ranking === "nsga2"
+      ? h("details", { class: "pareto-front", open: true, ontoggle: () => loadSelection() }, h("summary", { text: "Pareto front" }), h("div"))
       : null;
+    // Under the species chart, in the chart column, so the front list does not
+    // sit above that chart or below the whole genome table.
+    if (paretoNode) chartPanel.append(h("div", { class: "pareto-below" }, paretoNode));
+    let selectionPayload = null;
+    let selectionStamp = null;
+    let selectionRequest = 0;
+    let paretoCanvas = null;
+    let paretoCaption = null;
+    let paretoLegend = null;
+    let paretoTableHost = null;
+    let paretoMembers = null;
+    let paretoSignature = null;
+    let paretoYaw = 0.7;
+    let paretoPitch = 0.45;
+    let paretoDrag = null;
 
     /**
-     * Fills the Pareto front section from the run currently shown.
+     * The species whose front the tradeoff shows, or null for the whole population.
+     *
+     * A species filter, then a pinned species focus, then the selected genome's
+     * species (or the best retained genome's species) while coloring by species.
+     */
+    function paretoSpeciesId(numbers, species) {
+      const filtered = state.filters.species;
+      if (filtered !== "" && filtered !== undefined && filtered !== null) {
+        const id = Number(filtered);
+        if (Number.isInteger(id)) return id;
+      }
+      if (state.encoding !== "species" || state.speciesFocus === "each") return null;
+      if (Number.isInteger(state.speciesFocus)) return state.speciesFocus;
+      if (state.selected !== null && state.selected !== undefined) {
+        const selectedIndex = numbers.indexOf(state.selected);
+        if (selectedIndex >= 0 && species[selectedIndex] !== null && species[selectedIndex] !== undefined) return species[selectedIndex];
+      }
+      const points = state.points;
+      if (!points || !points.species) return null;
+      const better = lowerIsBetter(state.yKey) ? (a, b) => a < b : (a, b) => a > b;
+      let bestValue = null;
+      let bestSpecies = null;
+      for (let i = 0; i < points.genome_number.length; i++) {
+        if (points.in_population && points.in_population[i] === false) continue;
+        if (points.species[i] === null || points.species[i] === undefined || !isNumber(points.y[i])) continue;
+        if (bestValue === null || better(points.y[i], bestValue)) {
+          bestValue = points.y[i];
+          bestSpecies = points.species[i];
+        }
+      }
+      return bestSpecies;
+    }
+
+    /** Minimization vector for one genome. A missing objective counts as the worst value. */
+    function minimizationVector(genomeIndex, values, objectives) {
+      return objectives.map((objective, axis) => {
+        const raw = values[axis] ? values[axis][genomeIndex] : null;
+        if (!isNumber(raw)) return Infinity;
+        return objective.sign < 0 ? -raw : raw;
+      });
+    }
+
+    /** NSGA-II ranks for a subset of payload indexes. Zero is the non-dominated front. */
+    function nsgaRanks(indexes, values, objectives) {
+      const count = indexes.length;
+      const vectors = indexes.map((genomeIndex) => minimizationVector(genomeIndex, values, objectives));
+      const dominates = indexes.map(() => []);
+      const dominatedCount = new Array(count).fill(0);
+      for (let left = 0; left < count; left++) {
+        for (let right = left + 1; right < count; right++) {
+          const leftNoWorse = vectors[left].every((value, axis) => value <= vectors[right][axis]);
+          const leftBetter = vectors[left].some((value, axis) => value < vectors[right][axis]);
+          const rightNoWorse = vectors[right].every((value, axis) => value <= vectors[left][axis]);
+          const rightBetter = vectors[right].some((value, axis) => value < vectors[left][axis]);
+          if (leftNoWorse && leftBetter) {
+            dominates[left].push(right);
+            dominatedCount[right] += 1;
+          } else if (rightNoWorse && rightBetter) {
+            dominates[right].push(left);
+            dominatedCount[left] += 1;
+          }
+        }
+      }
+      const ranks = new Array(count).fill(0);
+      let front = [];
+      for (let i = 0; i < count; i++) if (dominatedCount[i] === 0) front.push(i);
+      let rank = 0;
+      while (front.length) {
+        for (const member of front) ranks[member] = rank;
+        const next = [];
+        for (const member of front) {
+          for (const dominated of dominates[member]) {
+            dominatedCount[dominated] -= 1;
+            if (dominatedCount[dominated] === 0) next.push(dominated);
+          }
+        }
+        front = next;
+        rank += 1;
+      }
+      return ranks;
+    }
+
+    /** Crowding of one front. Null stands for an infinite distance. */
+    function frontCrowding(frontIndexes, values, objectives) {
+      const count = frontIndexes.length;
+      if (count === 0) return [];
+      if (count <= 2) return frontIndexes.map(() => null);
+      const vectors = frontIndexes.map((genomeIndex) => minimizationVector(genomeIndex, values, objectives));
+      const distances = new Array(count).fill(0);
+      for (let axis = 0; axis < objectives.length; axis++) {
+        const order = vectors.map((_, i) => i).sort((a, b) => vectors[a][axis] - vectors[b][axis]);
+        distances[order[0]] = Infinity;
+        distances[order[count - 1]] = Infinity;
+        const low = vectors[order[0]][axis];
+        const high = vectors[order[count - 1]][axis];
+        if (!Number.isFinite(low) || !Number.isFinite(high)) continue;
+        const span = high - low;
+        if (span === 0) continue;
+        for (let position = 1; position < count - 1; position++) {
+          const member = order[position];
+          if (!Number.isFinite(distances[member])) continue;
+          distances[member] += (vectors[order[position + 1]][axis] - vectors[order[position - 1]][axis]) / span;
+        }
+      }
+      return distances.map((distance) => (Number.isFinite(distance) ? distance : null));
+    }
+
+    /**
+     * Species colors for the genomes in view, matching the genome chart's slots.
+     * Past the last named slot, further species share the muted "other" color.
+     */
+    function speciesPalette(ids) {
+      const speciesIds = [...new Set(ids.filter((id) => id !== null && id !== undefined))].sort((a, b) => a - b);
+      const named = speciesIds.slice(0, CATEGORICAL_SLOTS - 1).map((id, i) => ({ id, label: `species ${id}`, color: slotColor(i + 1) }));
+      const colorOf = (id) => {
+        if (id === null || id === undefined) return token("--text-muted");
+        const found = named.find((category) => category.id === id);
+        return found ? found.color : token("--text-muted");
+      };
+      return { named, overflow: speciesIds.length > CATEGORICAL_SLOTS - 1, colorOf, hasSpecies: speciesIds.length > 0 };
+    }
+
+    /** Which picture an objective count uses: scatter, surface, or parallel coordinates. */
+    function paretoPlotKind(count) {
+      if (count <= 2) return "scatter";
+      if (count === 3) return "surface";
+      return "parallel";
+    }
+
+    /**
+     * Fills the NSGA-II section from the run currently shown.
      *
      * The section stays the same element across refreshes, so whether it is
-     * open survives polling. It lists every genome no other genome dominates
-     * on the run's recorded objectives.
+     * open survives polling. The chart itself is drawn by `drawPareto`: the
+     * retained population's global front, or one species' local front.
      */
     function renderPareto() {
       if (!paretoNode) return;
       const objectives = state.summary.objectives || [];
-      const front = state.summary.pareto_front || [];
-      paretoNode.firstElementChild.textContent = `Pareto front (${front.length})`;
       const body = paretoNode.lastElementChild;
-      if (!front.length) {
-        setChildren(body, notice("No evaluated genome is on the Pareto front yet."));
+      if (objectives.length < 2) {
+        paretoNode.firstElementChild.textContent = "NSGA-II · Pareto front";
+        paretoCanvas = null;
+        setChildren(body, notice("NSGA-II needs at least two objectives."));
         return;
       }
+      const signature = JSON.stringify({ genomes: state.summary.genomes, objectives: objectives.map((objective) => objective.name) });
+      if (signature === paretoSignature && paretoCanvas && paretoCanvas.isConnected) return;
+      paretoSignature = signature;
+      const canvas = h("canvas", { class: "pareto-chart", role: "img", "aria-label": "Population and its Pareto front" });
+      paretoCanvas = canvas;
+      paretoCaption = h("p", { class: "meta", text: "Ranking the genomes still in the population…" });
+      paretoLegend = h("div", { class: "chart-legend" });
+      paretoTableHost = h("div");
+      paretoMembers = h("details", { class: "pareto-members" }, h("summary", { text: "Front members" }), paretoTableHost);
+      canvas.addEventListener("pointerdown", (event) => {
+        if (canvas._plot !== "surface") return;
+        canvas.setPointerCapture(event.pointerId);
+        paretoDrag = { x: event.clientX, y: event.clientY, yaw: paretoYaw, pitch: paretoPitch, moved: false };
+      });
+      canvas.addEventListener("pointermove", (event) => {
+        if (paretoDrag) {
+          const dx = event.clientX - paretoDrag.x;
+          const dy = event.clientY - paretoDrag.y;
+          if (Math.hypot(dx, dy) > 3) paretoDrag.moved = true;
+          paretoYaw = paretoDrag.yaw + dx * 0.01;
+          paretoPitch = Math.max(-1.2, Math.min(1.2, paretoDrag.pitch + dy * 0.01));
+          drawPareto();
+          return;
+        }
+        const hit = paretoHit(canvas, event);
+        canvas.title = hit === null ? "" : `Genome ${hit}`;
+      });
+      canvas.addEventListener("pointerup", (event) => {
+        const dragged = paretoDrag && paretoDrag.moved;
+        paretoDrag = null;
+        if (dragged) return;
+        const hit = paretoHit(canvas, event);
+        if (hit !== null) location.hash = genomeHref(index, hit);
+      });
+      setChildren(body, paretoCaption, paretoLegend, canvas, paretoMembers);
+      loadSelection();
+    }
+
+    /** Loads NSGA-II ranks once per genome count, then draws the tradeoff chart. */
+    async function loadSelection() {
+      if (!paretoNode || !paretoNode.open) return;
+      const stamp = state.summary.genomes;
+      if (selectionPayload && selectionStamp === stamp) {
+        drawPareto();
+        return;
+      }
+      const request = ++selectionRequest;
+      let payload;
+      try {
+        payload = await api(`/api/runs/${index}/selection`);
+      } catch (error) {
+        if (destroyed || request !== selectionRequest) return;
+        if (paretoCanvas) setChildren(paretoCanvas.parentElement, notice(`Could not rank genomes: ${error.message}`, true));
+        return;
+      }
+      if (destroyed || request !== selectionRequest) return;
+      selectionPayload = payload;
+      selectionStamp = stamp;
+      drawPareto();
+    }
+
+    /** 0 at the worse end of an objective and 1 at the better end. */
+    function betterFraction(value, low, high, direction) {
+      const span = high - low || 1;
+      const fraction = (value - low) / span;
+      return direction === "minimize" ? 1 - fraction : fraction;
+    }
+
+    /** Min and max of one objective over the genomes in view. */
+    function objectiveRange(column, indexes) {
+      let low = Infinity;
+      let high = -Infinity;
+      for (const genomeIndex of indexes) {
+        const value = column[genomeIndex];
+        if (!isNumber(value)) continue;
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+      }
+      return Number.isFinite(low) ? [low, high] : [0, 1];
+    }
+
+    /**
+     * Color of one genome on the tradeoff.
+     *
+     * All species stay one ink. A chosen species is drawn in its own color so
+     * it stands out. Genomes off the front are faded; `fadedAlpha` is how
+     * visible those are.
+     */
+    function paretoMarkColor(palette, speciesId, onFront, highlight, fadedAlpha) {
+      const fade = fadedAlpha === undefined ? 0.45 : fadedAlpha;
+      if (!onFront) return withAlpha(token("--text-muted"), fade);
+      if (!highlight) return token("--text-primary");
+      return palette.colorOf(speciesId);
+    }
+
+    /** Sizes the tradeoff canvas for the current plot and returns its drawing context. */
+    function prepareParetoCanvas(canvas, height) {
+      const width = Math.max(canvas.clientWidth || (canvas.parentElement && canvas.parentElement.clientWidth) || 320, 280);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = "100%";
+      canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.font = "12px sans-serif";
+      return { ctx, width, height };
+    }
+
+    /** Rotates a point in the objective cube. Y is up; the result is still in cube units. */
+    function projectObjective(x, y, z) {
+      const cosY = Math.cos(paretoYaw);
+      const sinY = Math.sin(paretoYaw);
+      const x1 = x * cosY + z * sinY;
+      const z1 = -x * sinY + z * cosY;
+      const cosX = Math.cos(paretoPitch);
+      const sinX = Math.sin(paretoPitch);
+      return { x: x1, y: y * cosX - z1 * sinX, z: y * sinX + z1 * cosX };
+    }
+
+    /**
+     * Triangles of a 2D Delaunay triangulation, as indexes into `points`.
+     *
+     * Points are `{x, y}`. Triangles that touch the super-triangle used to
+     * bound the set are dropped, so the result covers the point set only.
+     */
+    function delaunayTriangles(points) {
+      if (points.length < 3) return [];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const point of points) {
+        minX = Math.min(minX, point.x);
+        minY = Math.min(minY, point.y);
+        maxX = Math.max(maxX, point.x);
+        maxY = Math.max(maxY, point.y);
+      }
+      const delta = Math.max(maxX - minX, maxY - minY, 1) * 10;
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+      const verts = [
+        { x: midX - delta * 2, y: midY - delta },
+        { x: midX + delta * 2, y: midY - delta },
+        { x: midX, y: midY + delta * 2 },
+        ...points,
+      ];
+      let triangles = [[0, 1, 2]];
+      const circum = (a, b, c) => {
+        const d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+        if (Math.abs(d) < 1e-12) return null;
+        const a2 = a.x * a.x + a.y * a.y;
+        const b2 = b.x * b.x + b.y * b.y;
+        const c2 = c.x * c.x + c.y * c.y;
+        const ux = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
+        const uy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
+        return { x: ux, y: uy, r2: (a.x - ux) ** 2 + (a.y - uy) ** 2 };
+      };
+      for (let added = 3; added < verts.length; added++) {
+        const point = verts[added];
+        const bad = [];
+        const keep = [];
+        for (const triangle of triangles) {
+          const circle = circum(verts[triangle[0]], verts[triangle[1]], verts[triangle[2]]);
+          if (circle && (point.x - circle.x) ** 2 + (point.y - circle.y) ** 2 <= circle.r2 * (1 + 1e-9)) bad.push(triangle);
+          else keep.push(triangle);
+        }
+        const edgeCount = new Map();
+        const edgeKey = (left, right) => (left < right ? `${left}:${right}` : `${right}:${left}`);
+        for (const triangle of bad) {
+          for (const [left, right] of [[triangle[0], triangle[1]], [triangle[1], triangle[2]], [triangle[2], triangle[0]]]) {
+            const key = edgeKey(left, right);
+            edgeCount.set(key, (edgeCount.get(key) || 0) + 1);
+          }
+        }
+        triangles = keep;
+        for (const triangle of bad) {
+          for (const [left, right] of [[triangle[0], triangle[1]], [triangle[1], triangle[2]], [triangle[2], triangle[0]]]) {
+            if (edgeCount.get(edgeKey(left, right)) === 1) triangles.push([left, right, added]);
+          }
+        }
+      }
+      return triangles.filter((triangle) => triangle.every((vertex) => vertex >= 3)).map((triangle) => triangle.map((vertex) => vertex - 3));
+    }
+
+    /** Distance from a pointer to a line segment, in canvas pixels. */
+    function segmentDistance(px, py, start, end) {
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length2 = dx * dx + dy * dy;
+      if (length2 === 0) return Math.hypot(px - start.x, py - start.y);
+      const t = Math.max(0, Math.min(1, ((px - start.x) * dx + (py - start.y) * dy) / length2));
+      return Math.hypot(px - (start.x + t * dx), py - (start.y + t * dy));
+    }
+
+    /**
+     * Draws the population and its front for the species scope currently selected.
+     *
+     * All species: the retained population in one color. One species: that
+     * species' retained members, drawn in its color. Two objectives are a
+     * scatter, three a surface mesh, and four or more parallel coordinates.
+     */
+    function drawPareto() {
+      const canvas = paretoCanvas;
+      const payload = selectionPayload;
+      if (!canvas || !paretoCaption || !payload || payload.ranking !== "nsga2") return;
+      const objectives = payload.objectives || [];
+      if (objectives.length < 2) return;
+      const plot = paretoPlotKind(objectives.length);
+      canvas._plot = plot;
+      canvas._hitRadius = plot === "parallel" ? 8 : 10;
+      canvas.style.cursor = plot === "surface" ? "grab" : "crosshair";
+      const values = payload.values || [];
+      const numbers = payload.genome_number || [];
+      const species = payload.species || numbers.map(() => null);
+      const retained = payload.in_population || numbers.map(() => true);
+      const scopeSpecies = paretoSpeciesId(numbers, species);
+      const indexes = [];
+      for (let i = 0; i < numbers.length; i++) {
+        if (retained[i] === false || retained[i] === 0) continue;
+        if (scopeSpecies !== null && species[i] !== scopeSpecies) continue;
+        indexes.push(i);
+      }
+      const ranks = nsgaRanks(indexes, values, objectives);
+      const frontIndexes = indexes.filter((_, position) => ranks[position] === 0);
+      const crowding = frontCrowding(frontIndexes, values, objectives);
+      const palette = speciesPalette(indexes.map((i) => species[i]));
+      const scopeLabel = scopeSpecies === null ? "global front" : `species ${scopeSpecies} front`;
+      paretoNode.firstElementChild.textContent = `NSGA-II · ${scopeLabel} (${frontIndexes.length})`;
+      const highlight = scopeSpecies !== null;
+      const populationText = scopeSpecies === null
+        ? `Global front of ${indexes.length.toLocaleString()} genomes still in the population`
+        : `Local front of species ${scopeSpecies} (${indexes.length.toLocaleString()} genomes still in the population)`;
+      const plotText = plot === "surface"
+        ? ". The front is a surface mesh over the rest of the population. Drag to rotate."
+        : plot === "parallel"
+          ? ". Parallel coordinates, one axis per objective, better toward the top. The front is a normal line and later fronts are faint."
+          : ". 2D scatter. Larger marks are on the front. Better values are up and to the right.";
+      const highlightText = highlight ? ` Species ${scopeSpecies} is highlighted.` : "";
+      paretoCaption.textContent = populationText + plotText + highlightText;
+      const plotName = plot === "surface" ? "Surface mesh" : plot === "parallel" ? "Parallel coordinates" : "2D scatter";
+      canvas.setAttribute("aria-label", scopeSpecies === null ? `${plotName} of the global population front` : `${plotName} of species ${scopeSpecies}`);
+      const frontColor = highlight ? palette.colorOf(scopeSpecies) : token("--text-primary");
+      const legend = [
+        legendItem(frontColor, highlight ? `species ${scopeSpecies}` : "front"),
+        legendItem(token("--text-muted"), "other fronts"),
+      ];
+      setChildren(paretoLegend, ...legend);
+      if (paretoMembers) paretoMembers.firstElementChild.textContent = `Front members (${frontIndexes.length})`;
+      const showSpecies = species.some((id) => id !== null && id !== undefined);
       setChildren(
-        body,
-        h("div", { class: "table-wrap" },
-          h("table", {},
-            h("thead", {}, h("tr", {},
-              h("th", { class: "number", text: "genome" }),
-              ...objectives.map((objective) => h("th", { class: "number", text: `${objective.name} (${objective.direction})` }))
-            )),
-            h("tbody", {}, front.map((row) => h("tr", {},
-              h("td", { class: "number" }, h("a", { href: genomeHref(index, row.genome_number), text: row.genome_number })),
-              ...objectives.map((objective) => h("td", { class: "number", text: formatNumber((row.fitness || {})[objective.name]) }))
-            )))
-          )
-        )
+        paretoTableHost,
+        frontIndexes.length
+          ? h("div", { class: "table-wrap" },
+              h("table", {},
+                h("thead", {}, h("tr", {},
+                  h("th", { class: "number", text: "genome" }),
+                  showSpecies ? h("th", { class: "number", text: "species" }) : null,
+                  ...objectives.map((objective) => h("th", { class: "number", text: `${objective.name} (${objective.direction})` })),
+                  h("th", { class: "number", text: "crowding" })
+                )),
+                h("tbody", {}, frontIndexes.map((genomeIndex, position) => h("tr", {},
+                  h("td", { class: "number" }, h("a", { href: genomeHref(index, numbers[genomeIndex]), text: numbers[genomeIndex] })),
+                  showSpecies ? h("td", { class: "number", text: species[genomeIndex] === null || species[genomeIndex] === undefined ? "—" : species[genomeIndex] }) : null,
+                  ...objectives.map((objective, axis) => h("td", { class: "number", text: formatNumber((values[axis] || [])[genomeIndex]) })),
+                  h("td", { class: "number", text: crowding[position] == null ? "infinite" : formatNumber(crowding[position]) })
+                )))
+              )
+            )
+          : notice(scopeSpecies === null ? "No genome still in the population is on the front." : `Species ${scopeSpecies} has no genome still in the population.`)
       );
+      const view = { canvas, objectives, values, numbers, species, indexes, ranks, palette, highlight, scopeSpecies };
+      if (plot === "surface") drawParetoSurface(view);
+      else if (plot === "parallel") drawParetoParallel(view);
+      else drawParetoScatter(view);
+    }
+
+    /**
+     * 2D scatter of the first two objectives.
+     *
+     * Every genome in view with both values is drawn. The front is larger.
+     * Better values run up and to the right.
+     */
+    function drawParetoScatter(view) {
+      const { canvas, objectives, values, numbers, species, indexes, ranks, palette, highlight } = view;
+      const { ctx, width, height } = prepareParetoCanvas(canvas, 320);
+      const xs = values[0] || [];
+      const ys = values[1] || [];
+      const points = [];
+      indexes.forEach((genomeIndex, position) => {
+        if (!isNumber(xs[genomeIndex]) || !isNumber(ys[genomeIndex])) return;
+        const onFront = ranks[position] === 0;
+        points.push({
+          genome: numbers[genomeIndex],
+          x: xs[genomeIndex],
+          y: ys[genomeIndex],
+          onFront,
+          color: paretoMarkColor(palette, species[genomeIndex], onFront, highlight),
+        });
+      });
+      ctx.fillStyle = token("--text-muted");
+      if (!points.length) {
+        ctx.fillText(indexes.length ? "No genome in view has a numeric value for both axes." : "No genome in view.", 12, 24);
+        canvas._hits = [];
+        return;
+      }
+      const pad = { left: 64, right: 16, top: 16, bottom: 36 };
+      const plotWidth = width - pad.left - pad.right;
+      const plotHeight = height - pad.top - pad.bottom;
+      const padded = (min, max) => {
+        const span = max - min;
+        const margin = span === 0 ? Math.abs(min) * 0.05 || 1 : span * 0.08;
+        return [min - margin, max + margin];
+      };
+      const [xMin, xMax] = padded(Math.min(...points.map((point) => point.x)), Math.max(...points.map((point) => point.x)));
+      const [yMin, yMax] = padded(Math.min(...points.map((point) => point.y)), Math.max(...points.map((point) => point.y)));
+      const xObjective = objectives[0];
+      const yObjective = objectives[1];
+      const xOf = (value) => {
+        const fraction = (value - xMin) / (xMax - xMin || 1);
+        const towardRight = xObjective.direction === "minimize" ? 1 - fraction : fraction;
+        return pad.left + towardRight * plotWidth;
+      };
+      const yOf = (value) => {
+        const fraction = (value - yMin) / (yMax - yMin || 1);
+        const towardDown = yObjective.direction === "minimize" ? fraction : 1 - fraction;
+        return pad.top + towardDown * plotHeight;
+      };
+      ctx.strokeStyle = token("--baseline") || token("--text-muted");
+      ctx.strokeRect(pad.left, pad.top, plotWidth, plotHeight);
+      ctx.fillStyle = token("--text-secondary") || token("--text-muted");
+      ctx.fillText(`${xObjective.name} (${xObjective.direction})`, pad.left, height - 12);
+      ctx.save();
+      ctx.translate(14, pad.top + plotHeight / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = "center";
+      ctx.fillText(`${yObjective.name} (${yObjective.direction})`, 0, 0);
+      ctx.restore();
+      const hits = [];
+      for (const point of [...points].sort((a, b) => Number(a.onFront) - Number(b.onFront))) {
+        const px = xOf(point.x);
+        const py = yOf(point.y);
+        ctx.beginPath();
+        ctx.arc(px, py, point.onFront ? 6 : 4, 0, Math.PI * 2);
+        ctx.fillStyle = point.color;
+        ctx.fill();
+        if (point.onFront) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = token("--text-primary") || "#222";
+          ctx.stroke();
+        }
+        hits.push({ genome: point.genome, x: px, y: py });
+      }
+      canvas._hits = hits;
+    }
+
+    /**
+     * Surface mesh of a three-objective front, with the population as points.
+     *
+     * The front is triangulated in the first two objectives and lifted to the
+     * third. Dragging the chart changes the rotation.
+     */
+    function drawParetoSurface(view) {
+      const { canvas, objectives, values, numbers, species, indexes, ranks, palette, highlight, scopeSpecies } = view;
+      const { ctx, width, height } = prepareParetoCanvas(canvas, 420);
+      const ranges = [0, 1, 2].map((axis) => objectiveRange(values[axis] || [], indexes));
+      const placed = [];
+      indexes.forEach((genomeIndex, position) => {
+        const raw = [0, 1, 2].map((axis) => (values[axis] || [])[genomeIndex]);
+        if (raw.some((value) => !isNumber(value))) return;
+        const better = raw.map((value, axis) => betterFraction(value, ranges[axis][0], ranges[axis][1], objectives[axis].direction));
+        const onFront = ranks[position] === 0;
+        placed.push({
+          genome: numbers[genomeIndex],
+          nx: better[0] - 0.5,
+          ny: better[1] - 0.5,
+          nz: better[2] - 0.5,
+          onFront,
+          color: paretoMarkColor(palette, species[genomeIndex], onFront, highlight),
+        });
+      });
+      ctx.fillStyle = token("--text-muted");
+      if (!placed.length) {
+        ctx.fillText(indexes.length ? "No genome in view has a numeric value for all three objectives." : "No genome in view.", 12, 24);
+        canvas._hits = [];
+        return;
+      }
+      const scale = Math.min(width, height) * 0.42;
+      const screen = (point) => {
+        const projected = projectObjective(point.nx, point.ny, point.nz);
+        return { x: width / 2 + projected.x * scale, y: height / 2 - projected.y * scale, z: projected.z };
+      };
+      const corners = [];
+      for (let bit = 0; bit < 8; bit++) {
+        corners.push(screen({ nx: (bit & 1) - 0.5, ny: ((bit >> 1) & 1) - 0.5, nz: ((bit >> 2) & 1) - 0.5 }));
+      }
+      ctx.strokeStyle = token("--baseline") || token("--text-muted");
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 8; i++) {
+        for (let axis = 0; axis < 3; axis++) {
+          const j = i | (1 << axis);
+          if (j <= i) continue;
+          ctx.beginPath();
+          ctx.moveTo(corners[i].x, corners[i].y);
+          ctx.lineTo(corners[j].x, corners[j].y);
+          ctx.stroke();
+        }
+      }
+      const front = placed.filter((point) => point.onFront);
+      const triangles = delaunayTriangles(front.map((point) => ({ x: point.nx, y: point.ny })));
+      const faces = triangles
+        .map((triangle) => triangle.map((vertex) => front[vertex]))
+        .filter((face) => {
+          const area = Math.abs((face[1].nx - face[0].nx) * (face[2].ny - face[0].ny) - (face[2].nx - face[0].nx) * (face[1].ny - face[0].ny));
+          return area > 1e-6;
+        })
+        .map((face) => ({ face, depth: face.reduce((sum, point) => sum + screen(point).z, 0) / 3 }))
+        .sort((a, b) => a.depth - b.depth);
+      const mesh = highlight ? palette.colorOf(scopeSpecies) : token("--text-secondary") || "#888888";
+      ctx.fillStyle = withAlpha(mesh, highlight ? 0.22 : 0.18);
+      ctx.strokeStyle = withAlpha(mesh, highlight ? 0.8 : 0.45);
+      for (const { face } of faces) {
+        const projected = face.map(screen);
+        ctx.beginPath();
+        ctx.moveTo(projected[0].x, projected[0].y);
+        ctx.lineTo(projected[1].x, projected[1].y);
+        ctx.lineTo(projected[2].x, projected[2].y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      const hits = [];
+      for (const point of [...placed].sort((a, b) => screen(a).z - screen(b).z || Number(a.onFront) - Number(b.onFront))) {
+        const projected = screen(point);
+        ctx.beginPath();
+        ctx.arc(projected.x, projected.y, point.onFront ? 5.5 : 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = point.color;
+        ctx.fill();
+        if (point.onFront) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = token("--text-primary") || "#222";
+          ctx.stroke();
+        }
+        hits.push({ genome: point.genome, x: projected.x, y: projected.y });
+      }
+      const origin = { x: 72, y: height - 36 };
+      objectives.forEach((objective, axis) => {
+        const direction = projectObjective(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0);
+        const length = Math.hypot(direction.x, direction.y) || 1;
+        const tip = { x: origin.x + (direction.x / length) * 36, y: origin.y - (direction.y / length) * 36 };
+        ctx.strokeStyle = slotColor(axis + 1);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(origin.x, origin.y);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.stroke();
+        ctx.fillStyle = slotColor(axis + 1);
+        ctx.fillText(objective.name, tip.x + 4, tip.y);
+      });
+      canvas._hits = hits;
+    }
+
+    /**
+     * Parallel coordinates of every objective.
+     *
+     * Each genome is a polyline across one vertical axis per objective. Better
+     * values are toward the top. The front is a normal line. Later fronts are
+     * very faint. A chosen species is the only one drawn in color.
+     */
+    function drawParetoParallel(view) {
+      const { canvas, objectives, values, numbers, species, indexes, ranks, palette, highlight } = view;
+      const { ctx, width, height } = prepareParetoCanvas(canvas, 360);
+      const pad = { left: 36, right: 88, top: 28, bottom: 84 };
+      const plotWidth = width - pad.left - pad.right;
+      const plotHeight = height - pad.top - pad.bottom;
+      const ranges = objectives.map((objective, axis) => objectiveRange(values[axis] || [], indexes));
+      const xOf = (axis) => pad.left + (objectives.length === 1 ? plotWidth / 2 : (axis * plotWidth) / (objectives.length - 1));
+      const lines = [];
+      indexes.forEach((genomeIndex, position) => {
+        const coords = objectives.map((objective, axis) => {
+          const raw = (values[axis] || [])[genomeIndex];
+          if (!isNumber(raw)) return null;
+          const fraction = betterFraction(raw, ranges[axis][0], ranges[axis][1], objective.direction);
+          return { x: xOf(axis), y: pad.top + (1 - fraction) * plotHeight };
+        });
+        if (coords.some((coord) => coord === null)) return;
+        const onFront = ranks[position] === 0;
+        lines.push({
+          genome: numbers[genomeIndex],
+          coords,
+          onFront,
+          color: paretoMarkColor(palette, species[genomeIndex], onFront, highlight, onFront ? 1 : 0.1),
+        });
+      });
+      ctx.strokeStyle = token("--baseline") || token("--text-muted");
+      ctx.fillStyle = token("--text-secondary") || token("--text-muted");
+      ctx.lineWidth = 1;
+      objectives.forEach((objective, axis) => {
+        const x = xOf(axis);
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top);
+        ctx.lineTo(x, pad.top + plotHeight);
+        ctx.stroke();
+        ctx.textAlign = "center";
+        ctx.fillText(objective.direction === "minimize" ? "better low" : "better high", x, pad.top - 8);
+        ctx.save();
+        ctx.translate(x, pad.top + plotHeight + 16);
+        ctx.rotate(Math.PI / 5);
+        ctx.textAlign = "left";
+        ctx.fillText(objective.name, 0, 0);
+        ctx.restore();
+      });
+      ctx.textAlign = "left";
+      if (!lines.length) {
+        ctx.fillStyle = token("--text-muted");
+        ctx.fillText(indexes.length ? "No genome in view has a numeric value for every objective." : "No genome in view.", 12, 24);
+        canvas._hits = [];
+        return;
+      }
+      const hits = [];
+      for (const line of [...lines].sort((a, b) => Number(a.onFront) - Number(b.onFront))) {
+        ctx.beginPath();
+        ctx.moveTo(line.coords[0].x, line.coords[0].y);
+        for (const coord of line.coords.slice(1)) ctx.lineTo(coord.x, coord.y);
+        ctx.strokeStyle = line.color;
+        ctx.lineWidth = line.onFront ? 1.5 : 1;
+        ctx.stroke();
+        hits.push({ genome: line.genome, points: line.coords, x: line.coords[0].x, y: line.coords[0].y });
+      }
+      canvas._hits = hits;
+    }
+
+    /** The genome drawn nearest a pointer event on the tradeoff chart, or null. */
+    function paretoHit(canvas, event) {
+      const hits = canvas._hits || [];
+      const rect = canvas.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * (canvas.clientWidth || rect.width);
+      const y = ((event.clientY - rect.top) / rect.height) * (canvas.clientHeight || rect.height);
+      let best = null;
+      let bestDistance = canvas._hitRadius || 10;
+      for (const hit of hits) {
+        let distance = Math.hypot((hit.x || 0) - x, (hit.y || 0) - y);
+        if (hit.points && hit.points.length > 1) {
+          for (let i = 1; i < hit.points.length; i++) distance = Math.min(distance, segmentDistance(x, y, hit.points[i - 1], hit.points[i]));
+        }
+        if (distance <= bestDistance) {
+          best = hit.genome;
+          bestDistance = distance;
+        }
+      }
+      return best;
     }
     let timingCharts = [];
     let timingRequest = 0;
@@ -1602,6 +2340,7 @@
           h("span", {}, "task ", h("b", { text: `${label(summary.task)} · ${summary.task_target ?? "—"}` })),
           h("span", {}, "backend ", h("b", { text: summary.target ?? "—" })),
           h("span", {}, "strategy ", h("b", { text: summary.population_strategy ?? "—" })),
+          rankingLabel(summary),
           h("span", {}, "inheritance ", h("b", { text: (summary.inheritance && summary.inheritance.mode) || "lamarckian" })),
           h("span", {}, h("b", { text: formatNumber(summary.genomes) }), " genomes"),
           h("span", { title: formatTime(summary.last_saved_at) }, "updated ", h("b", { text: formatAgo(summary.last_saved_at) })),
@@ -1610,7 +2349,6 @@
         ),
         summary.command_line ? h("details", {}, h("summary", { text: "Command line" }), h("div", { class: "command" }, h("pre", { text: summary.command_line }), copyButton(summary.command_line))) : null,
         runNotesNode,
-        paretoNode,
         topologyNode,
         speciesSummaryNode,
         timingNode
@@ -1886,6 +2624,7 @@
         state.filters[name] = value;
         chart.setOptions({ filters: state.filters });
         resetTable();
+        if (name === "species") drawPareto();
       };
       setChildren(filterRow,
         h("strong", { text: "Filter genomes" }),
@@ -1968,6 +2707,7 @@
               chart.setOptions({ encoding });
               renderTopology();
               renderSpeciesSummary();
+              drawPareto();
             },
             "Color by"
           )
@@ -2002,9 +2742,7 @@
               "focus",
               select(
                 [
-                  // Always offer "all": each species its own color, with overflow
-                  // past CATEGORICAL_SLOTS lumped as "other species". Without this,
-                  // large speciation runs only offered a single focus species.
+                  // One color for every species. A chosen species is highlighted.
                   ["each", "all species"],
                   ["selected", "selected genome's species"],
                   ...run.filter_options.species.map((id) => [String(id), `species ${id}`]),
@@ -2014,6 +2752,7 @@
                   state.speciesFocus = value === "each" || value === "selected" ? value : Number(value);
                   chart.setOptions({ speciesFocus: state.speciesFocus });
                   renderSpeciesSummary();
+                  drawPareto();
                 },
                 "Species to color"
               )
@@ -2040,6 +2779,7 @@
           chart.setData(state.points, state.links, changes);
           renderTopology();
           renderSpeciesSummary();
+          drawPareto();
         }
       } catch (error) {
         setChildren(chartNode, notice(`Could not load the chart: ${error.message}`, true));
@@ -2596,6 +3336,7 @@
         renderChartControls();
         chart.setOptions({ encoding: "species", speciesFocus: id });
         renderSpeciesSummary();
+        drawPareto();
       };
 
       // circle layout of active species only (no fixed topology)
@@ -2843,6 +3584,7 @@
       highlightTableRow();
       renderTopology();
       renderSpeciesSummary();
+      drawPareto();
       if (genome === null || genome === undefined) {
         detailRequest++;
         detailNode.hidden = true;
@@ -3286,7 +4028,11 @@
         rows.push(["evaluated on", [placement.host, Number.isInteger(placement.rank) ? `rank ${placement.rank}` : null, Number.isInteger(placement.pid) ? `pid ${placement.pid}` : null].filter(Boolean).join(" · ")]);
       }
       if (Number.isInteger(metadata.pareto_rank)) rows.push(["pareto rank", String(metadata.pareto_rank)]);
-      if (typeof metadata.crowding_distance === "number") rows.push(["crowding distance", formatNumber(metadata.crowding_distance)]);
+      if (typeof metadata.crowding_distance === "number") {
+        rows.push(["crowding distance", formatNumber(metadata.crowding_distance)]);
+      } else if (metadata.crowding_distance == null && Number.isInteger(metadata.pareto_rank)) {
+        rows.push(["crowding distance", "infinite"]);
+      }
       if (Number.isInteger(metadata.reference_index)) rows.push(["reference direction", String(metadata.reference_index)]);
       if (typeof metadata.reference_distance === "number") rows.push(["reference distance", formatNumber(metadata.reference_distance)]);
       if (metadata.discard_reason) {

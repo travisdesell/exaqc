@@ -532,6 +532,7 @@ def test_run_info_records_speciation_config() -> None:
     assert info["speciation"] == {
         "max_population_size": 12,
         "max_species_size": 7,
+        "population_cutoff": 12,
         "species_threshold": 0.4,
         "c_s": 1.0,
         "c_q": 1.0,
@@ -784,6 +785,7 @@ def test_constructor_and_parser_bounds() -> None:
     assert args.c_c == 1.0
     assert args.max_population_size == 30
     assert args.max_species_size is None
+    assert args.population_cutoff is None
 
     with pytest.raises(ValueError, match="c_q"):
         make_pop(c_q=-0.1)
@@ -793,10 +795,27 @@ def test_constructor_and_parser_bounds() -> None:
         make_pop(max_species_size=0)
     with pytest.raises(ValueError, match="max_species_size"):
         make_pop(max_population_size=5, max_species_size=6)
+    with pytest.raises(ValueError, match="population_cutoff"):
+        make_pop(population_cutoff=0)
+    with pytest.raises(ValueError, match="population_cutoff"):
+        make_pop(max_population_size=5, population_cutoff=6)
     with pytest.raises(ValueError, match="species_threshold"):
         make_pop(species_threshold=0.0)
     with pytest.raises(ValueError, match="inter_species_parent_rate"):
         make_pop(inter_species_parent_rate=1.5)
+
+
+def test_population_cutoff_ends_initialization_before_max_population_size() -> None:
+    """``population_cutoff`` ends initialization while ``max_population_size`` caps size."""
+
+    pop = make_pop(max_population_size=5, population_cutoff=2, species_threshold=1.0)
+    assert pop.is_initializing()
+    pop.insert_genome(compatible(1, 0.5, 0))
+    assert pop.is_initializing()
+    pop.insert_genome(compatible(2, 0.4, 1))
+    assert not pop.is_initializing()
+    pop.insert_genome(compatible(3, 0.3, 2))
+    assert len(pop.get_population()) == 3
 
 
 def test_initialization_ends_after_evaluated_candidates() -> None:

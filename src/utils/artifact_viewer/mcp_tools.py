@@ -53,7 +53,6 @@ from src.utils.artifact_viewer.server import (
     Run,
     RunRegistry,
     higher_is_better,
-    objective_specs,
     read_concurrently,
 )
 from src.utils.genome_archive import (
@@ -697,6 +696,7 @@ class DashboardTools:
         renderer: RenderService | None = None,
         base_url: str = "http://127.0.0.1:8000",
         allow_annotations: bool = False,
+        objectives: Sequence[str] | None = None,
     ) -> None:
         """Creates the tool set.
 
@@ -706,6 +706,8 @@ class DashboardTools:
                 an inline renderer is created when none is given.
             base_url: The dashboard's base URL for deep links.
             allow_annotations: Whether notes and tags may be written.
+            objectives: ``NAME:SIGN`` objectives to rank every run by. ``None``
+                uses the objectives each run recorded.
         """
 
         self.registry = registry
@@ -713,6 +715,7 @@ class DashboardTools:
             registry,
             renderer or RenderService(processes=0),
             allow_annotations=allow_annotations,
+            objectives=objectives,
         )
         self.base_url = base_url.rstrip("/")
 
@@ -1419,7 +1422,7 @@ class DashboardTools:
                         "SELECT json_extract(fitness, ?) FROM genomes", (f"$.{key}",)
                     )
                 ]
-            objectives = objective_specs(reader.run_info().get("arguments"))
+            objectives = self.viewer.objectives_of(reader.run_info().get("arguments"))
             best = reader.best_value(
                 key, higher_is_better=higher_is_better(key, objectives)
             )
@@ -1912,7 +1915,9 @@ class DashboardTools:
             """
 
             with GenomeArchive.open_readonly(run.archive_path) as reader:
-                objectives = objective_specs(reader.run_info().get("arguments"))
+                objectives = self.viewer.objectives_of(
+                    reader.run_info().get("arguments")
+                )
                 best = reader.best_value(
                     key, higher_is_better=higher_is_better(key, objectives)
                 )

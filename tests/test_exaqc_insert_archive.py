@@ -33,6 +33,10 @@ from src.circuits.pennylane_gate_specifications import (  # noqa: E402
 from src.evolution import master_worker  # noqa: E402
 from src.evolution.exaqc import EXAQC, MUTATION_WEIGHTS  # noqa: E402
 from src.evolution.island import Island  # noqa: E402
+from src.evolution.moo.objective_spec import ObjectiveSpec  # noqa: E402
+from src.evolution.moo.speciation import (  # noqa: E402
+    MultiObjectiveSteadyStateSpeciation,
+)
 from src.evolution.objective import evaluate_genome  # noqa: E402
 from src.evolution.population_strategy import PopulationStrategy  # noqa: E402
 from src.evolution.steady_state_islands import SteadyStateIslands  # noqa: E402
@@ -260,6 +264,7 @@ def test_speciation_config_is_recorded_when_the_search_starts() -> None:
     assert info["speciation"] == {
         "max_population_size": 12,
         "max_species_size": 8,
+        "population_cutoff": 12,
         "species_threshold": 0.4,
         "c_s": 1.0,
         "c_q": 1.0,
@@ -549,6 +554,37 @@ def test_speciation_genomes_are_archived_with_their_species() -> None:
     ]
     assert [genome.metadata["species_id"] for genome in genomes] == species
     assert all(value is not None for value in species)
+
+
+def test_nsga2_speciation_rewrites_archived_ranks_after_a_later_insert() -> None:
+    """A later genome asks the archive to store the ranks it moved."""
+
+    archive = MagicMock()
+    population = MultiObjectiveSteadyStateSpeciation(
+        max_population_size=6,
+        max_species_size=6,
+        objectives=[
+            ObjectiveSpec("loss", sign=1.0),
+            ObjectiveSpec("target_metric", sign=-1.0),
+        ],
+    )
+    search = build_search(population, archive)
+    archive.reset_mock()
+
+    first = FakeGenome(2, loss=0.5, target_metric=0.9)
+    second = FakeGenome(3, loss=0.4, target_metric=0.8)
+    search.insert_genome(first)
+    search.insert_genome(second)
+    archive.update_selection_metadata.assert_not_called()
+
+    search.insert_genome(FakeGenome(4, loss=0.0, target_metric=1.0))
+    updated = [
+        recorded.args[0].genome_number
+        for recorded in archive.update_selection_metadata.call_args_list
+    ]
+    assert updated == [2, 3]
+    assert first.metadata["pareto_rank"] == 1
+    assert second.metadata["pareto_rank"] == 1
 
 
 def test_get_population_returns_a_sorted_copy() -> None:

@@ -43,15 +43,21 @@ from src.circuits.encoder import initialize_encoder
 from src.circuits.gate_specifications import GateSpecifications
 from src.evolution.exaqc import EXAQC
 from src.evolution.master_worker import run_evolution
+from src.evolution.moo.objective_spec import ObjectiveSpec
+from src.evolution.moo.speciation import MultiObjectiveSteadyStateSpeciation
 from src.evolution.population_strategy import PopulationStrategy
+from src.evolution.steady_state_speciation import SteadyStateSpeciation
 from src.objectives.reinforcement_learning_objective import (
+    DEFAULT_RL_OBJECTIVES,
     ENV_CHOICES,
+    MultiObjectiveReinforcementLearningObjective,
     ReinforcementLearningObjective,
     add_environment_knob_arguments,
     build_trainer,
     compare,
     environment_knob_kwargs,
     make_environment,
+    parse_rl_objectives,
 )
 from src.utils import restart
 
@@ -65,6 +71,67 @@ from src.trainer.rl_trainer_registry import TRAINER_REGISTRY
 # ---------------------------------------------------------------------
 # Command-line interface
 # ---------------------------------------------------------------------
+
+
+def _add_nsga2_speciation_parser(parser: argparse.ArgumentParser) -> None:
+    """Adds the NSGA-II speciation sub-command to the RL parser.
+
+    Args:
+        parser: The parser that already has PopulationStrategy's sub-commands.
+
+    Returns:
+        None. Adds ``nsga2_speciation`` with the speciation flags and
+        ``--objectives``.
+    """
+
+    subparsers = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    nsga2_speciation = subparsers.add_parser(
+        "nsga2_speciation",
+        help=(
+            "Use speciation with NSGA-II ranking inside each species and "
+            "across the population."
+        ),
+    )
+    SteadyStateSpeciation.initialize_parser(nsga2_speciation)
+    nsga2_speciation.add_argument(
+        "--objectives",
+        nargs="+",
+        default=list(DEFAULT_RL_OBJECTIVES),
+        metavar="NAME:SIGN",
+        help=(
+            "Objectives to rank on, each NAME:SIGN. Sign 1 minimizes and -1 "
+            "maximizes. Default: maximize eval_return_mean and minimize "
+            "eval_return_std, n_parameters and n_gates."
+        ),
+    )
+
+
+def _checked_rl_objectives(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> list[ObjectiveSpec]:
+    """Parses ``--objectives`` or reports a command-line error.
+
+    Args:
+        parser: The parser whose ``error`` stops the process.
+        args: Parsed arguments. ``objectives`` is read only for
+            ``nsga2_speciation``.
+
+    Returns:
+        The objective specs. An empty list when the run is not NSGA-II
+        speciation.
+    """
+
+    if args.population_strategy != "nsga2_speciation":
+        return []
+    try:
+        return parse_rl_objectives(args.objectives)
+    except ValueError as error:
+        parser.error(str(error))
+        return []
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,8 +169,11 @@ def build_parser() -> argparse.ArgumentParser:
     GenomeArchive.initialize_parser(parser)
 
     # The choice of population strategy (and each strategy's own flags) is owned
-    # by PopulationStrategy.
+    # by PopulationStrategy. NSGA-II speciation is added here because its
+    # objectives are reinforcement-learning fitness fields, not a strategy the
+    # classification entry point shares.
     PopulationStrategy.initialize_parser(parser)
+    _add_nsga2_speciation_parser(parser)
 
     # The backend (--target) and optional gate-set restriction (--use_only) are
     # owned by GateSpecifications.
@@ -243,11 +313,28 @@ def main() -> None:
 
     # The objective is built on every rank because worker ranks evaluate genomes
     # with it; only the search machinery in build_exaqc is master/serial-only.
-    objective = ReinforcementLearningObjective(
-        environment=environment,
-        trainer=trainer,
-        train_vs_validation_bias=args.train_vs_validation_bias,
-    )
+    objectives = _checked_rl_objectives(parser, args)
+    if objectives:
+        for objective_spec in objectives:
+            direction = "maximize" if objective_spec.sign == -1.0 else "minimize"
+            logger.info(
+                "objective {}: {} (sign={})",
+                objective_spec.name,
+                direction,
+                objective_spec.sign,
+            )
+        objective = MultiObjectiveReinforcementLearningObjective(
+            environment=environment,
+            trainer=trainer,
+            objectives=objectives,
+            train_vs_validation_bias=args.train_vs_validation_bias,
+        )
+    else:
+        objective = ReinforcementLearningObjective(
+            environment=environment,
+            trainer=trainer,
+            train_vs_validation_bias=args.train_vs_validation_bias,
+        )
 
     target = args.target
 
@@ -357,11 +444,30 @@ def main() -> None:
         # factories (which every entry point shares); only the task-specific
         # encoder/decoder sizing, hyperparameters and register layout are
         # computed here.
-        population = (
-            PopulationStrategy.from_args(args, compare)
-            if restart_state is None
-            else restart.restored_strategy(restart_state, args, compare)
-        )
+        if args.population_strategy == "nsga2_speciation":
+            max_species_size = getattr(args, "max_species_size", None)
+            if max_species_size is None:
+                max_species_size = args.max_population_size
+            population = MultiObjectiveSteadyStateSpeciation(
+                max_population_size=args.max_population_size,
+                objectives=objectives,
+                species_threshold=args.species_threshold,
+                c_s=args.c_s,
+                c_q=args.c_q,
+                c_c=args.c_c,
+                inter_species_parent_rate=args.inter_species_parent_rate,
+                max_species_size=max_species_size,
+                population_cutoff=getattr(args, "population_cutoff", None),
+                rng_seed=getattr(args, "seed", None),
+            )
+            if restart_state is not None:
+                population.restore(restart_state)
+        else:
+            population = (
+                PopulationStrategy.from_args(args, compare)
+                if restart_state is None
+                else restart.restored_strategy(restart_state, args, compare)
+            )
 
         search = EXAQC(
             gate_specifications=GateSpecifications.from_args(args),

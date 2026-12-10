@@ -129,6 +129,7 @@ def build_mcp_server(
     renderer: RenderService | None = None,
     base_url: str = "http://127.0.0.1:8000",
     allow_annotations: bool = False,
+    objectives: list[str] | None = None,
 ) -> MCPServer:
     """Builds the MCP server exposing one set of runs.
 
@@ -140,13 +141,21 @@ def build_mcp_server(
         allow_annotations: Whether to offer the tools that write notes and tags.
             Without it they are not registered at all, so an agent is never
             shown a tool it cannot use; ``list_annotations`` is offered either way.
+        objectives: ``NAME:SIGN`` objectives to rank every run by. ``None`` uses
+            the objectives each run recorded.
 
     Returns:
         The configured server, ready to mount over HTTP or run over stdio.
     """
 
     tools = _AnticipatedFailures(
-        DashboardTools(registry, renderer, base_url, allow_annotations)
+        DashboardTools(
+            registry,
+            renderer,
+            base_url,
+            allow_annotations,
+            objectives=objectives,
+        )
     )
     server = MCPServer(
         name="exaqc-dashboard",

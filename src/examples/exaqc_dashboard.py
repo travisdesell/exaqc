@@ -9,6 +9,8 @@ the search itself never has to draw them::
 
     python3 -m src.examples.exaqc_dashboard --runs ./artifacts/iris
     python3 -m src.examples.exaqc_dashboard --directory ./2026_ppsn_exaqc/classification --groups iris seeds wine
+    python3 -m src.examples.exaqc_dashboard --runs ./artifacts/iris_nsga2_speciation \\
+        --objectives mean_class_accuracy:-1 n_parameters:1
 
 Then open the printed address (http://127.0.0.1:8000/ by default). To look at
 runs on a remote machine, start the dashboard there and forward its port, e.g.
@@ -23,6 +25,7 @@ import sys
 from loguru import logger
 
 from src.utils.artifact_viewer.app import serve
+from src.utils.artifact_viewer.server import MAX_OBJECTIVES, objective_specs
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +117,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument(
+        "--objectives",
+        type=str,
+        nargs="+",
+        default=None,
+        metavar="NAME:SIGN",
+        help=(
+            "Objectives to rank every run by, each NAME:SIGN. SIGN is -1 to maximize or 1 to "
+            "minimize. One objective keeps the usual single-value charts. Two to four objectives "
+            f"rank with NSGA-II (at most {MAX_OBJECTIVES}). Omit this to use the objectives each "
+            "run recorded."
+        ),
+    )
+
+    parser.add_argument(
         "--logging_level",
         type=str,
         default="INFO",
@@ -121,6 +138,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+def _checked_objectives(
+    parser: argparse.ArgumentParser, raw: list[str] | None
+) -> list[str] | None:
+    """Checks ``--objectives`` and returns the values to rank runs by.
+
+    Args:
+        parser: The parser, used to report a bad value and exit.
+        raw: The ``NAME:SIGN`` strings from the command line, or ``None`` when
+            the argument was omitted.
+
+    Returns:
+        The same strings when they are one to four unique ``NAME:SIGN``
+        objectives, or ``None`` when the argument was omitted.
+
+    Raises:
+        SystemExit: If a value is missing, duplicated, or not ``NAME:SIGN``
+            with sign ``-1`` or ``1``, or if more than four are given.
+    """
+
+    if raw is None:
+        return None
+    if not 1 <= len(raw) <= MAX_OBJECTIVES:
+        parser.error(
+            f"--objectives takes 1 to {MAX_OBJECTIVES} NAME:SIGN values, not {len(raw)}."
+        )
+    specs = objective_specs({"objectives": raw})
+    if len(specs) != len(raw):
+        parser.error(
+            "--objectives values must be NAME:SIGN, with SIGN -1 to maximize or 1 to minimize."
+        )
+    names = [str(spec["name"]) for spec in specs]
+    if len(set(names)) != len(names):
+        parser.error("--objectives names must be unique.")
+    return raw
 
 
 def main() -> None:
@@ -132,6 +185,7 @@ def main() -> None:
 
     parser = build_parser()
     args = parser.parse_args()
+    objectives = _checked_objectives(parser, args.objectives)
 
     logger.remove()
     logger.add(sys.stdout, level=args.logging_level)
@@ -146,6 +200,7 @@ def main() -> None:
             open_browser=args.open_browser,
             mcp=args.mcp,
             allow_annotations=args.allow_annotations,
+            objectives=objectives,
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))

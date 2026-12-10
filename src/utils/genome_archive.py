@@ -649,6 +649,46 @@ def is_unevaluated_seed(genome: dict[str, Any]) -> bool:
     return metadata.get("insert_type") == "seed"
 
 
+def _json_crowding(value: Any) -> Any:
+    """Returns a crowding distance that strict JSON can store.
+
+    Args:
+        value: A crowding distance, often ``math.inf`` for a front boundary.
+
+    Returns:
+        ``None`` when ``value`` is a non-finite float, otherwise ``value``.
+    """
+
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _json_safe_crowding(serialized: dict[str, Any]) -> None:
+    """Replaces infinite crowding in a serialized genome with ``None``.
+
+    ``to_dict`` shares the live metadata dict, so this copies that dict
+    before writing. The genome kept in memory still holds ``math.inf``.
+
+    Args:
+        serialized: A genome dict about to be written as JSON.
+
+    Returns:
+        None. Replaces ``serialized["metadata"]`` when its crowding distance
+        is a non-finite float.
+    """
+
+    metadata = serialized.get("metadata")
+    if not isinstance(metadata, dict):
+        return
+    crowding = _json_crowding(metadata.get("crowding_distance"))
+    if crowding is metadata.get("crowding_distance"):
+        return
+    metadata = dict(metadata)
+    metadata["crowding_distance"] = crowding
+    serialized["metadata"] = metadata
+
+
 def _finite_or_none(value: Any) -> Any:
     """Replaces non-finite floats (NaN and infinities), recursively, with None.
 
@@ -1493,7 +1533,9 @@ class GenomeArchive:
         """Stores an evaluated genome, its summary row and its parent links.
 
         The genome's JSON is stored as the ``all_genomes/genome_<n>.json``
-        archive member, formatted exactly as earlier runs wrote the file.
+        archive member, formatted exactly as earlier runs wrote the file. A
+        non-finite crowding distance is stored as JSON ``null`` so the member
+        stays strict JSON; the genome kept in memory is not changed.
 
         Args:
             genome: The evaluated genome.
@@ -1519,6 +1561,7 @@ class GenomeArchive:
         self._require_writable()
 
         serialized = genome.to_dict()
+        _json_safe_crowding(serialized)
         genome_number = int(serialized["genome_number"])
         data = json.dumps(serialized, ensure_ascii=False, indent=4).encode("utf-8")
         checkpoint_data = (
@@ -1702,6 +1745,57 @@ class GenomeArchive:
             )
 
         return self._write(f"evict genome {genome_number}", store)
+
+    def update_selection_metadata(self, genome: CircuitGenome) -> bool:
+        """Rewrites a stored genome's Pareto rank and crowding distance.
+
+        Later insertions change where an already archived genome sits on the
+        front. The copy written at insertion time would otherwise keep the old
+        rank. Infinite crowding is stored as JSON ``null``; SQLite and the
+        dashboard reject the ``Infinity`` token.
+
+        Args:
+            genome: A retained genome whose ``pareto_rank`` and
+                ``crowding_distance`` metadata are current.
+
+        Returns:
+            True if the write was committed, False if it was given up on
+            because the database stayed locked.
+
+        Raises:
+            RuntimeError: If the archive is read-only.
+        """
+
+        self._require_writable()
+        genome_number = int(genome.genome_number)
+
+        def store(connection: sqlite3.Connection) -> None:
+            """Updates the stored genome JSON's selection metadata."""
+
+            row = connection.execute(
+                "SELECT sz, data FROM sqlar WHERE name = ?",
+                (genome_member_name(genome_number),),
+            ).fetchone()
+            if row is None:
+                return
+            payload = json.loads(_decode_member(row[0], row[1]))
+            metadata = payload.setdefault("metadata", {})
+            metadata["pareto_rank"] = genome.metadata.get("pareto_rank")
+            metadata["crowding_distance"] = _json_crowding(
+                genome.metadata.get("crowding_distance")
+            )
+            data = json.dumps(payload, ensure_ascii=False, indent=4).encode("utf-8")
+            connection.execute(
+                "UPDATE sqlar SET mtime = ?, sz = ?, data = ? WHERE name = ?",
+                (
+                    int(time.time()),
+                    len(data),
+                    _encode_member(data),
+                    genome_member_name(genome_number),
+                ),
+            )
+
+        return self._write(f"selection metadata for genome {genome_number}", store)
 
     def record_population(self, step: int, population: list[CircuitGenome]) -> None:
         """Records how the population changed at one insertion.

@@ -45,6 +45,21 @@ Examples:
             nsga2_islands \
             --n_islands 4 \
             --max_island_size 20
+
+    Run speciation with NSGA-II inside each species and across the population::
+
+        mpiexec -n 4 python -m src.examples.classification_moo \
+            --dataset iris \
+            --input_qubits 4 \
+            --output_qubits 2 \
+            --number_genomes 500 \
+            --objectives mean_class_accuracy:-1 n_parameters:1 \
+            -ms uniform 1 3 \
+            -ps uniform 2 3 \
+            --out_dir ./artifacts/iris_nsga2_speciation \
+            nsga2_speciation \
+            --max_population_size 30 \
+            --max_species_size 10
 """
 
 from __future__ import annotations
@@ -79,6 +94,8 @@ from src.evolution.moo.islands import (
 from src.evolution.moo.nsga2 import NSGA2
 from src.evolution.moo.nsga3 import NSGA3
 from src.evolution.moo.objective_spec import ObjectiveSpec
+from src.evolution.moo.speciation import MultiObjectiveSteadyStateSpeciation
+from src.evolution.steady_state_speciation import SteadyStateSpeciation
 from src.evolution.objective import Objective
 from src.metrics.mean_class_accuracy import MeanClassAccuracy
 from src.metrics.metric import Metric
@@ -409,7 +426,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Run multi-objective EXAQC classification using NSGA-II, "
-            "NSGA-III, or steady-state island variants."
+            "NSGA-III, steady-state island variants, or NSGA-II speciation."
         )
     )
 
@@ -611,6 +628,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     add_island_arguments(nsga2_islands)
+
+    nsga2_speciation = populations.add_parser(
+        "nsga2_speciation",
+        help=(
+            "Use speciation with NSGA-II ranking inside each species and "
+            "across the population."
+        ),
+    )
+    SteadyStateSpeciation.initialize_parser(nsga2_speciation)
 
     nsga3_islands = populations.add_parser(
         "nsga3_islands",
@@ -825,7 +851,8 @@ def build_population(
         objectives: User-selected MOO objectives.
 
     Returns:
-        Configured NSGA-II, NSGA-III, or island-based population.
+        Configured NSGA-II, NSGA-III, island-based, or NSGA-II speciation
+        population.
 
     Raises:
         ValueError: If the population strategy is unsupported.
@@ -845,6 +872,24 @@ def build_population(
             tournament_size=(args.tournament_size),
             reference_divisions=(args.reference_divisions),
             seed=args.seed,
+        )
+
+    if args.population_strategy == "nsga2_speciation":
+        # An omitted cap follows global capacity, matching steady-state speciation.
+        max_species_size = getattr(args, "max_species_size", None)
+        if max_species_size is None:
+            max_species_size = args.max_population_size
+        return MultiObjectiveSteadyStateSpeciation(
+            max_population_size=args.max_population_size,
+            objectives=objectives,
+            species_threshold=args.species_threshold,
+            c_s=args.c_s,
+            c_q=args.c_q,
+            c_c=args.c_c,
+            inter_species_parent_rate=args.inter_species_parent_rate,
+            max_species_size=max_species_size,
+            population_cutoff=getattr(args, "population_cutoff", None),
+            rng_seed=args.seed,
         )
 
     if args.population_strategy == "nsga2_islands":

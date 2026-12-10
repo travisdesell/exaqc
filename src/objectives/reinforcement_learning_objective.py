@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import inspect
+from collections.abc import Sequence
 from typing import Any
 
 import gymnasium as gym
@@ -26,6 +27,7 @@ from gymnasium.envs.registration import registry
 from loguru import logger
 
 from src.circuits.circuit import CircuitGenome
+from src.evolution.moo.objective_spec import ObjectiveSpec
 from src.evolution.objective import Objective
 from src.trainer.reinforcement_trainer import (
     RLEnvironment,
@@ -608,3 +610,205 @@ def reinforcement_learning_fitness(
             fitness[f"eval_{regime}_return_mean"] = recorded
 
     return fitness
+
+
+#: Fitness names a reinforcement-learning run may rank on, besides the circuit
+#: size counts :func:`structural_objective_values` fills in.
+RL_OBJECTIVE_NAMES: frozenset[str] = frozenset(
+    {
+        "loss",
+        "target_metric",
+        "eval_return_mean",
+        "eval_return_std",
+        "train_return_mean",
+        "best_episode_return",
+        "eval_greedy_return_mean",
+        "eval_stochastic_return_mean",
+        "n_parameters",
+        "n_gates",
+    }
+)
+
+#: The four objectives used when a run does not name its own. Return is
+#: maximized; variance, parameter count and gate count are minimized, so a
+#: higher return has to be paid for in consistency or in a larger circuit.
+DEFAULT_RL_OBJECTIVES: tuple[str, ...] = (
+    "eval_return_mean:-1",
+    "eval_return_std:1",
+    "n_parameters:1",
+    "n_gates:1",
+)
+
+
+def structural_objective_values(genome: CircuitGenome) -> dict[str, float]:
+    """Counts the enabled gates and their parameters.
+
+    Args:
+        genome: The circuit whose enabled gates are counted.
+
+    Returns:
+        ``n_gates`` and ``n_parameters`` for those gates.
+    """
+
+    enabled = [gate for gate in genome.gates if gate.enabled]
+    return {
+        "n_gates": float(len(enabled)),
+        "n_parameters": float(sum(len(gate.parameters) for gate in enabled)),
+    }
+
+
+def parse_rl_objectives(specifications: Sequence[str]) -> list[ObjectiveSpec]:
+    """Parses ``NAME:SIGN`` reinforcement-learning objectives.
+
+    Args:
+        specifications: Each entry is ``name:sign``, with sign ``1`` to
+            minimize or ``-1`` to maximize.
+
+    Returns:
+        One :class:`~src.evolution.moo.objective_spec.ObjectiveSpec` per entry.
+
+    Raises:
+        ValueError: If an entry is not ``name:sign``, the sign is not ``1`` or
+            ``-1``, the name is unknown or repeated, or fewer than two
+            objectives are given.
+    """
+
+    objectives: list[ObjectiveSpec] = []
+    seen: set[str] = set()
+    for specification in specifications:
+        name, separator, sign_text = specification.partition(":")
+        if separator != ":" or not name or not sign_text:
+            raise ValueError(
+                f"Objective {specification!r} must be NAME:SIGN, for example eval_return_mean:-1."
+            )
+        try:
+            sign = float(sign_text)
+        except ValueError as error:
+            raise ValueError(
+                f"Objective {specification!r} has a sign that is not a number."
+            ) from error
+        if sign not in (1.0, -1.0):
+            raise ValueError(
+                f"Objective '{name}' has sign {sign}. Expected 1 for minimization or -1 for maximization."
+            )
+        if name not in RL_OBJECTIVE_NAMES:
+            raise ValueError(
+                f"Unknown objective '{name}'. Available objectives are: {sorted(RL_OBJECTIVE_NAMES)}."
+            )
+        if name in seen:
+            raise ValueError(f"Objective '{name}' is listed more than once.")
+        seen.add(name)
+        objectives.append(ObjectiveSpec(name=name, sign=sign))
+    if len(objectives) < 2:
+        raise ValueError(
+            "Multi-objective optimization requires at least two objectives."
+        )
+    return objectives
+
+
+class MultiObjectiveReinforcementLearningObjective(ReinforcementLearningObjective):
+    """Reinforcement-learning objective that also records Pareto objectives.
+
+    The scalar ``loss`` and ``target_metric`` are unchanged. Each selected
+    objective is written onto the same fitness dictionary so NSGA-II can rank
+    on it. Circuit size is read from the enabled gates; the return objectives
+    are the ones :func:`reinforcement_learning_fitness` already records.
+
+    Args:
+        environment: The target reinforcement-learning environment.
+        trainer: The reinforcement-learning trainer (algorithm) to use.
+        objectives: The objectives NSGA-II ranks on.
+        train_vs_validation_bias: The weight of the training return in the
+            fitness ``loss``; the evaluation return gets the rest.
+    """
+
+    def __init__(
+        self,
+        environment: RLEnvironment,
+        trainer: ReinforcementLearningTrainer,
+        objectives: Sequence[ObjectiveSpec],
+        train_vs_validation_bias: float = 0.1,
+    ) -> None:
+        """Stores the environment, trainer, objectives and fitness weighting.
+
+        Args:
+            environment: The target reinforcement-learning environment.
+            trainer: The reinforcement-learning trainer (algorithm) to use.
+            objectives: The objectives NSGA-II ranks on.
+            train_vs_validation_bias: The weight of the training return in the
+                fitness ``loss``; the evaluation return gets ``1 - bias``.
+
+        Returns:
+            None. Sets ``environment``, ``trainer``, ``objectives`` and
+            ``train_vs_validation_bias``.
+
+        Raises:
+            ValueError: If fewer than two objectives are given.
+        """
+
+        if len(objectives) < 2:
+            raise ValueError(
+                "Multi-objective optimization requires at least two objectives."
+            )
+        super().__init__(
+            environment=environment,
+            trainer=trainer,
+            train_vs_validation_bias=train_vs_validation_bias,
+        )
+        self.objectives = list(objectives)
+
+    def __call__(self, genome: CircuitGenome) -> None:
+        """Trains a genome and records the scalar fitness plus each objective.
+
+        Args:
+            genome: The genome to train and evaluate.
+
+        Returns:
+            None. Sets ``genome.fitness`` and, when the trainer recorded the
+            inherited-weight metrics, ``genome.metadata["initial_fitness"]``,
+            each including every selected objective.
+
+        Raises:
+            ValueError: If a selected objective is not on the fitness dictionary.
+        """
+
+        super().__call__(genome)
+        genome.fitness = self._with_objectives(genome, genome.fitness)
+        initial = genome.metadata.get("initial_fitness")
+        if isinstance(initial, dict):
+            genome.metadata["initial_fitness"] = self._with_objectives(genome, initial)
+
+    def _with_objectives(
+        self,
+        genome: CircuitGenome,
+        fitness: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Copies fitness and fills in each selected objective.
+
+        Args:
+            genome: The circuit whose enabled gates supply ``n_gates`` and
+                ``n_parameters``.
+            fitness: The scalar reinforcement-learning fitness to extend.
+
+        Returns:
+            A new fitness dictionary containing every selected objective.
+
+        Raises:
+            ValueError: If a selected objective is neither a circuit count nor
+                already present in ``fitness``.
+        """
+
+        extended = dict(fitness)
+        extended.update(structural_objective_values(genome))
+        missing = [
+            objective.name
+            for objective in self.objectives
+            if objective.name not in extended
+        ]
+        if missing:
+            raise ValueError(
+                "Reinforcement-learning fitness has no value for "
+                + ", ".join(missing)
+                + ". eval_greedy_return_mean and eval_stochastic_return_mean require --eval_policy both."
+            )
+        return extended

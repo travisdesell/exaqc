@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -642,3 +643,49 @@ def test_is_unevaluated_seed_detects_genealogy_stub() -> None:
     )
     assert not is_unevaluated_seed({"genome_number": 2, "fitness": None})
     assert not is_unevaluated_seed({"genome_number": 3, "metadata": "seed"})
+
+
+def test_infinite_crowding_is_stored_as_null_and_rank_can_be_rewritten(
+    tmp_path,
+) -> None:
+    """Archive JSON keeps a finite rank and never the Infinity token.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    archive = create_archive(tmp_path)
+    try:
+        genome = FakeGenome(
+            1,
+            metadata={"pareto_rank": 0, "crowding_distance": math.inf},
+        )
+        finite = FakeGenome(
+            2,
+            metadata={"pareto_rank": 0, "crowding_distance": 0.5},
+        )
+        assert archive.add_genome(genome, insertion=1) is True
+        assert archive.add_genome(finite, insertion=2) is True
+        assert math.isinf(genome.metadata["crowding_distance"])
+
+        stored = archive.get_genome_dict(1)
+        assert stored["metadata"]["pareto_rank"] == 0
+        assert stored["metadata"]["crowding_distance"] is None
+        assert archive.get_genome_dict(2)["metadata"]["crowding_distance"] == 0.5
+
+        row = archive.connection.execute(
+            "SELECT sz, data FROM sqlar WHERE name = ?",
+            (genome_archive.genome_member_name(1),),
+        ).fetchone()
+        text = genome_archive._decode_member(row[0], row[1]).decode("utf-8")
+        assert "Infinity" not in text
+        assert "NaN" not in text
+
+        genome.metadata["pareto_rank"] = 1
+        assert archive.update_selection_metadata(genome) is True
+        updated = archive.get_genome_dict(1)
+        assert updated["metadata"]["pareto_rank"] == 1
+        assert updated["metadata"]["crowding_distance"] is None
+        assert math.isinf(genome.metadata["crowding_distance"])
+    finally:
+        archive.close()

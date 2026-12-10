@@ -221,6 +221,10 @@ def create_app(viewer: ArtifactViewer, mcp_server: Any | None = None) -> Starlet
             )
         )
 
+    def api_selection(request: Request) -> Response:
+        """Returns a run's NSGA-II ranks for the objective tradeoff chart."""
+        return _json(viewer.selection_payload(request.path_params["run"]))
+
     def api_timing(request: Request) -> Response:
         """Returns a run's master and worker timing."""
         return _json(viewer.timing_payload(request.path_params["run"]))
@@ -496,6 +500,7 @@ def create_app(viewer: ArtifactViewer, mcp_server: Any | None = None) -> Starlet
         Route("/api/runs/{run:int}/points", api_points),
         Route("/api/runs/{run:int}/genealogy", api_genealogy),
         Route("/api/runs/{run:int}/history", api_history),
+        Route("/api/runs/{run:int}/selection", api_selection),
         Route("/api/runs/{run:int}/timing", api_timing),
         Route("/api/runs/{run:int}/operators", api_operators),
         Route("/api/runs/{run:int}/compare", api_compare),
@@ -560,6 +565,7 @@ def serve(
     rescan_interval: float = RESCAN_INTERVAL_SECONDS,
     mcp: bool = True,
     allow_annotations: bool = False,
+    objectives: list[str] | None = None,
 ) -> None:
     """Serves the dashboard until interrupted.
 
@@ -579,6 +585,9 @@ def serve(
         allow_annotations: Whether the dashboard and its MCP interface may write
             notes and tags, kept in each run's ``annotations.sqlite``. Archives are
             never written either way.
+        objectives: ``NAME:SIGN`` objectives to rank every run by. ``None`` uses
+            the objectives each run recorded. One objective keeps the usual
+            charts; two or more rank with NSGA-II.
 
     Returns:
         None. Runs until interrupted with Ctrl+C.
@@ -618,10 +627,16 @@ def serve(
             renderer,
             f"http://{host}:{bound_port}",
             allow_annotations=allow_annotations,
+            objectives=objectives,
         )
 
     application = create_app(
-        ArtifactViewer(registry, renderer, allow_annotations=allow_annotations),
+        ArtifactViewer(
+            registry,
+            renderer,
+            allow_annotations=allow_annotations,
+            objectives=objectives,
+        ),
         mcp_server,
     )
     url = f"http://{host}:{bound_port}/"

@@ -174,7 +174,9 @@ def build_run(
                 insertion=insertion,
                 island=island,
                 species=species_id,
-                learned_checkpoint=(learned_checkpoints or {}).get(genome.genome_number),
+                learned_checkpoint=(learned_checkpoints or {}).get(
+                    genome.genome_number
+                ),
             )
 
         if history:
@@ -234,7 +236,9 @@ def standard_genomes() -> list[FakeGenome]:
 
 @contextmanager
 def _running_server(
-    registry: RunRegistry, allow_annotations: bool = False
+    registry: RunRegistry,
+    allow_annotations: bool = False,
+    objectives: list[str] | None = None,
 ) -> Iterator[str]:
     """Serves a registry's runs with uvicorn on a free port, for a block's duration.
 
@@ -244,6 +248,7 @@ def _running_server(
     Args:
         registry: The runs to serve.
         allow_annotations: Whether the dashboard may write notes and tags.
+        objectives: ``NAME:SIGN`` objectives to rank every run by.
 
     Yields:
         The base URL, e.g. ``http://127.0.0.1:54321``.
@@ -256,7 +261,10 @@ def _running_server(
 
     application = create_app(
         ArtifactViewer(
-            registry, RenderService(processes=0), allow_annotations=allow_annotations
+            registry,
+            RenderService(processes=0),
+            allow_annotations=allow_annotations,
+            objectives=objectives,
         )
     )
     running = uvicorn.Server(uvicorn.Config(application, log_level="error"))
@@ -314,18 +322,23 @@ def viewer_url(tmp_path, monkeypatch) -> Iterator[str]:
 
 
 @contextmanager
-def serving(registry: RunRegistry, allow_annotations: bool = False) -> Iterator[str]:
+def serving(
+    registry: RunRegistry,
+    allow_annotations: bool = False,
+    objectives: list[str] | None = None,
+) -> Iterator[str]:
     """Serves a registry's runs on a free port for the duration of a block.
 
     Args:
         registry: The runs to serve.
         allow_annotations: Whether the dashboard may write notes and tags.
+        objectives: ``NAME:SIGN`` objectives to rank every run by.
 
     Yields:
         The base URL, e.g. ``http://127.0.0.1:54321``.
     """
 
-    with _running_server(registry, allow_annotations) as url:
+    with _running_server(registry, allow_annotations, objectives) as url:
         yield url
 
 
@@ -427,7 +440,39 @@ def test_parser_defaults() -> None:
     assert args.port == 8000
     assert args.open_browser is False
     assert args.allow_annotations is False
+    assert args.objectives is None
     assert args.logging_level == "INFO"
+
+    ranked = exaqc_dashboard.build_parser().parse_args(
+        [
+            "--runs",
+            "runs/iris",
+            "--objectives",
+            "mean_class_accuracy:-1",
+            "n_parameters:1",
+        ]
+    )
+    assert ranked.objectives == ["mean_class_accuracy:-1", "n_parameters:1"]
+
+    parser = exaqc_dashboard.build_parser()
+    four = ["a:1", "b:-1", "c:1", "d:-1"]
+    assert (
+        exaqc_dashboard._checked_objectives(
+            parser,
+            parser.parse_args(
+                ["--runs", "runs/iris", "--objectives", *four]
+            ).objectives,
+        )
+        == four
+    )
+    for raw in (
+        ["loss"],
+        ["loss:2"],
+        ["loss:1", "loss:-1"],
+        ["a:1", "b:1", "c:1", "d:1", "e:1"],
+    ):
+        with pytest.raises(SystemExit):
+            exaqc_dashboard._checked_objectives(parser, raw)
 
     watching = exaqc_dashboard.build_parser().parse_args(["--directory", "runs"])
     assert watching.directory == "runs"
@@ -1475,8 +1520,18 @@ def test_moo_run_reports_objectives_and_its_pareto_front(tmp_path) -> None:
             {"name": "mean_class_accuracy", "sign": -1.0, "direction": "maximize"},
             {"name": "n_parameters", "sign": 1.0, "direction": "minimize"},
         ]
+        assert payload["ranking"] == "nsga2"
+        assert payload["objectives_source"] == "run"
         assert [row["genome_number"] for row in payload["pareto_front"]] == [1, 2]
         assert payload["pareto_front"][1]["fitness"]["n_parameters"] == 2
+        assert payload["pareto_front"][0]["crowding_distance"] is None
+
+        selection = get_json(f"{url}/api/runs/{indexes['moo']}/selection")
+        ranks = dict(zip(selection["genome_number"], selection["pareto_rank"]))
+        assert selection["ranking"] == "nsga2"
+        assert ranks == {1: 0, 2: 0, 3: 1}
+        assert selection["species"] == [None, None, None]
+        assert selection["in_population"] == [True, True, True]
 
         # target_metric is minimized on this run, so the best at the last step
         # is the smallest value rather than the largest.
@@ -1491,7 +1546,102 @@ def test_moo_run_reports_objectives_and_its_pareto_front(tmp_path) -> None:
 
         steady = get_json(f"{url}/api/runs/{indexes['steady']}")
         assert steady["objectives"] == []
+        assert steady["ranking"] == "scalar"
+        assert steady["objectives_source"] == "none"
         assert steady["pareto_front"] == []
+
+        single = get_json(f"{url}/api/runs/{indexes['minimize_target']}")
+        assert single["ranking"] == "scalar"
+        assert single["pareto_front"] == []
+        assert [item["name"] for item in single["objectives"]] == ["target_metric"]
+
+
+def test_selection_reports_species_and_who_is_still_retained(tmp_path) -> None:
+    """The NSGA-II chart payload names each genome's species and membership.
+
+    Ranks still cover every evaluated genome. Species and ``in_population``
+    travel beside them so the page can draw the retained population's global
+    front, or re-rank one species, without another request.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    genomes = [
+        FakeGenome(number, loss, accuracy, [0], ["add_gate"])
+        for number, loss, accuracy in (
+            (1, 0.5, 0.6),
+            (2, 0.4, 0.7),
+            (3, 0.3, 0.8),
+            (4, 0.9, 0.1),
+        )
+    ]
+    build_run(
+        tmp_path / "speciation",
+        genomes,
+        species=[0, 0, 1, 1],
+        run_info={"arguments": {"objectives": ["loss:1", "target_metric:-1"]}},
+    )
+    registry = RunRegistry(run_directories=[str(tmp_path / "speciation")])
+
+    with serving(registry) as url:
+        selection = get_json(f"{url}/api/runs/0/selection")
+        assert selection["genome_number"] == [1, 2, 3, 4]
+        assert selection["species"] == [0, 0, 1, 1]
+        assert selection["in_population"] == [True, True, True, False]
+        assert len(selection["pareto_rank"]) == 4
+        assert dict(zip(selection["genome_number"], selection["pareto_rank"]))[4] == 3
+
+
+def test_dashboard_objectives_override_the_runs_recorded_objectives(tmp_path) -> None:
+    """``--objectives`` ranks a run by the dashboard's objectives.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    genomes = []
+    for number, loss, accuracy, parameters in (
+        (1, 0.2, 0.9, 10),
+        (2, 0.5, 0.4, 2),
+        (3, 0.8, 0.3, 12),
+    ):
+        genome = FakeGenome(number, loss, accuracy, [0], ["add_gate"])
+        genome.serialized["fitness"] = {
+            "loss": loss,
+            "target_metric": accuracy,
+            "mean_class_accuracy": accuracy,
+            "n_parameters": parameters,
+        }
+        genomes.append(genome)
+    build_run(
+        tmp_path / "moo",
+        genomes,
+        run_info={
+            "arguments": {"objectives": ["mean_class_accuracy:-1", "n_parameters:1"]}
+        },
+    )
+    registry = RunRegistry(run_directories=[str(tmp_path / "moo")])
+
+    with serving(registry, objectives=["target_metric:-1", "loss:1"]) as url:
+        payload = get_json(f"{url}/api/runs/0")
+        assert payload["objectives_source"] == "dashboard"
+        assert payload["ranking"] == "nsga2"
+        assert [item["name"] for item in payload["objectives"]] == [
+            "target_metric",
+            "loss",
+        ]
+        # genome 1 is best on both loss and target_metric, so it is the only
+        # genome on the front under these objectives
+        assert [row["genome_number"] for row in payload["pareto_front"]] == [1]
+
+    with serving(registry, objectives=["loss:1"]) as url:
+        payload = get_json(f"{url}/api/runs/0")
+        assert payload["ranking"] == "scalar"
+        assert payload["pareto_front"] == []
+        assert payload["objectives"] == [
+            {"name": "loss", "sign": 1.0, "direction": "minimize"}
+        ]
 
 
 def test_compare_gates_matches_by_innovation() -> None:

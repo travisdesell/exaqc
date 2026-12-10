@@ -347,7 +347,10 @@ def restart_arguments(
     The archive is authoritative, so the search continues exactly as configured;
     only :data:`OVERRIDABLE_ARGUMENTS` are taken from this invocation, and any
     argument new since the run started keeps the value given here. An archive
-    with no ``inheritance_mode`` is continued as ``lamarckian``.
+    with no ``inheritance_mode`` is continued as ``lamarckian``. A speciation
+    archive (``steady_state_speciation`` or ``nsga2_speciation``) with no
+    ``max_species_size`` or ``population_cutoff`` keeps ``max_population_size``
+    for each.
 
     Args:
         state: The stopped run's state.
@@ -367,10 +370,23 @@ def restart_arguments(
     # Archives written before --max_species_size follow global capacity. A
     # later default (or an explicit cap on this command) must not shrink them.
     if (
-        values.get("population_strategy") == "steady_state_speciation"
+        values.get("population_strategy")
+        in (
+            "steady_state_speciation",
+            "nsga2_speciation",
+        )
         and "max_species_size" not in values
     ):
         values["max_species_size"] = values["max_population_size"]
+    if (
+        values.get("population_strategy")
+        in (
+            "steady_state_speciation",
+            "nsga2_speciation",
+        )
+        and "population_cutoff" not in values
+    ):
+        values["population_cutoff"] = values["max_population_size"]
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:
