@@ -19,7 +19,7 @@
 # 7 episodes, improvement cutoff 7 (so the cutoff cannot stop the run before
 # those episodes), 7 eval episodes, 250 steps per episode, log every episode,
 # learning rate 0.01, train_vs_validation_bias 0.1, ry / probs, mutation
-# uniform 1 8, parents uniform 2 2, eval seed 1000. The population sub-command
+# uniform 1 8, parents uniform 2 5, eval seed 1000. The population sub-command
 # is nsga2_speciation with the four default objectives (maximize eval return,
 # minimize its standard deviation, parameter count, and gate count).
 #
@@ -228,7 +228,7 @@ COMMAND=(
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
     --log_every "$LOG_EVERY"
     --mutation_strategy uniform 1 8
-    --parent_strategy uniform 2 2
+    --parent_strategy uniform 2 5
     -qim ry
     -qom probs
     --encoding linear

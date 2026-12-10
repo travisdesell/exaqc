@@ -1333,7 +1333,7 @@ objectives `eval_return_mean:-1`, `eval_return_std:1`, `n_parameters:1`, and
 Trainer defaults follow the local Walker2d four-objective run (`--algo reinforce
 --learning_rate 0.01 --max_steps 250 --episodes 7 --eval_episodes 7
 --improvement_cutoff 7 --train_vs_validation_bias 0.1 --log_every 1
---eval_seed 1000 --mutation_strategy uniform 1 8 --parent_strategy uniform 2 2
+--eval_seed 1000 --mutation_strategy uniform 1 8 --parent_strategy uniform 2 5
 -qim ry -qom probs`). The genome budget is `10000`. Population defaults are
 10000 genomes, at most 30 per species, crossover after 200 genomes, threshold
 `3.0`, and distance weights `c_s = 1`, `c_q = 1`, `c_c = 1`. Jobs use Slurm

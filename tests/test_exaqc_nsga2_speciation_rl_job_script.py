@@ -177,7 +177,7 @@ def test_default_command_is_the_four_objective_search() -> None:
     assert args.quantum_input_mode == "ry"
     assert args.quantum_output_mode == "probs"
     assert args.mutation_strategy == ["uniform", "1", "8"]
-    assert args.parent_strategy == ["uniform", "2", "2"]
+    assert args.parent_strategy == ["uniform", "2", "5"]
     assert args.max_population_size == 10000
     assert args.max_species_size == 30
     assert args.population_cutoff == 200
