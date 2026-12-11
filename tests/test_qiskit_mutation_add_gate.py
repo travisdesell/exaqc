@@ -1,11 +1,29 @@
 import pytest
 
 from src.circuits.circuit import CircuitGenome
+from src.circuits.gate_specifications import GateSpecification
 from src.circuits.registers import expand_registers
 from src.circuits.qiskit_gate_specifications import qiskit_gate_specifications
 from src.evolution.mutation import add_gate
 
 from tests.innovation_validation import validate_innovation_numbers
+
+
+def _can_sample(specification: GateSpecification) -> bool:
+    """Returns whether every parameter of ``specification`` has an angular period.
+
+    Args:
+        specification: The gate specification to inspect.
+
+    Returns:
+        ``True`` when the gate has no parameters, or every parameter has a
+        positive period. ``False`` when any parameter is not an angle.
+    """
+
+    return all(
+        specification.get_parameter_period(name) is not None
+        for name in specification.parameters
+    )
 
 
 @pytest.mark.parametrize("gate_method_name", qiskit_gate_specifications.keys())
@@ -20,12 +38,18 @@ def test_gate_creation(gate_method_name: str):
     """
     print(f"testing add gate for: {gate_method_name}, type: {type(gate_method_name)}")
 
+    specification = qiskit_gate_specifications[gate_method_name]
     qc = CircuitGenome(
         genome_number=1, input_qubits=expand_registers({"test": 10}), target="qiskit"
     )
-    add_gate(qiskit_gate_specifications[gate_method_name], qc)
+    success = add_gate(specification, qc)
 
-    assert len(qc.gates) == 1
+    if _can_sample(specification):
+        assert success is True
+        assert len(qc.gates) == 1
+    else:
+        assert success is False
+        assert len(qc.gates) == 0
 
     validate_innovation_numbers(qc)
 
@@ -56,8 +80,9 @@ def test_qubit_requirements(gate_method_name: str):
         success = add_gate(specification, qc)
         # print(f"\tsuccess? : {success}")
 
-        if i < n_qubits:
+        if i < n_qubits or not _can_sample(specification):
             assert success is False
+            assert len(qc.gates) == 0
         else:
             assert success is True
 

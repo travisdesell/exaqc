@@ -236,24 +236,21 @@ def reorder_gate(circuit: CircuitGenome, favor_enabled: bool = False) -> bool:
 def add_gate(
     gate_specification: GateSpecification,
     circuit: CircuitGenome,
-    depth: float = None,
+    depth: float | None = None,
 ) -> bool:
-    """
-    Adds a gate with the given method name to the given circuit genome
-    at a random depth. By having the gate_method_name as the argument we can
-    make multiple instances of this method to use later for dynamically
-    selecting which gates to add at varying probabilities.
+    """Adds a gate to a circuit genome at a random depth.
+
+    Each parameter is drawn from that parameter's fundamental domain. A gate
+    with a parameter that has no angular period is not inserted.
 
     Args:
-        gate_specification: is the GateSpecification for the new gate to
-            be added to the provided circuit
-        circuit: is the CircuitGenome to mutate
-        depth: is used by the add_gate_with_selection method, as that will
-            need to predetermine the depth for gate addition.
+        gate_specification: The specification of the gate to add.
+        circuit: The genome to mutate.
+        depth: Depth in ``(0, 1)`` chosen by the caller. ``None`` draws one.
 
     Returns:
-        False if the gate method requires more qubits than are in the
-        circuit, otherwise it should always return true
+        ``False`` when the circuit does not have enough qubits, or when a
+        parameter has no angular period. ``True`` when the gate was inserted.
     """
 
     # make sure there are enough qubits in the quantum circuit to
@@ -416,11 +413,22 @@ def add_gate(
                 if index in possible_input_indexes:
                     possible_input_indexes.remove(index)
 
-    # get the parameter args (if any) otherwise set to an empty list
+    # A parameter with no angular period (a rotation vector, a Pauli string, or
+    # Qiskit mcx's unused theta) cannot be sampled. Reject the gate before
+    # insertion so no innovation number is consumed.
+    for parameter_name in gate_specification.parameters:
+        if gate_specification.get_parameter_period(parameter_name) is None:
+            logger.debug(
+                f"not adding {gate_specification.method_name}: parameter "
+                f"'{parameter_name}' has no angular period"
+            )
+            return False
+
     gate_parameters = {}
     for parameter_name in gate_specification.parameters:
-        # generate a random angle as all parameter values are in radians
-        gate_parameters[parameter_name] = random.uniform(-math.pi, math.pi)
+        gate_parameters[parameter_name] = gate_specification.sample_parameter(
+            parameter_name
+        )
 
     logger.debug(f"\tqubits are: {gate_qubits}")
     logger.debug(f"\tparameters are: {gate_parameters}")
@@ -499,14 +507,23 @@ def mutate_some_weights(
     circuit: CircuitGenome,
     percentage: float = 0.2,
 ) -> bool:
-    """
+    """Replaces a fraction of gate parameters with fresh samples.
+
+    Each replacement is drawn from that parameter's fundamental domain. Disabled
+    gates are included. At least one parameter is replaced when the circuit has
+    any.
 
     Args:
-        circuit: is the CircuitGenome to mutate
-        percentage: what percentage of weights to re-initialize.
+        circuit: The genome to mutate.
+        percentage: Fraction of parameters to replace. At least one is replaced
+            when the circuit has a parameter.
 
     Returns:
-        False if the circuit has no weights to mutate, True otherwise.
+        ``False`` when the circuit has no parameters. ``True`` when at least
+        one parameter was replaced.
+
+    Raises:
+        ValueError: If a selected parameter has no angular period.
     """
 
     gate_parameter_pairs = []
@@ -527,8 +544,7 @@ def mutate_some_weights(
     for i in range(n_modifications):
         gate, parameter_name = gate_parameter_pairs[i]
 
-        # give the parameter a new random weight
-        gate.parameters[parameter_name] = random.uniform(-math.pi, math.pi)
+        gate.parameters[parameter_name] = gate.specs.sample_parameter(parameter_name)
 
     return True
 
@@ -537,30 +553,32 @@ def mutate_all_weights(
     circuit: CircuitGenome,
     scale: float = math.pi,
 ) -> bool:
-    """
+    """Adds Gaussian noise to every gate parameter and wraps it by its period.
+
+    The noise scale stays ``π`` by default. Wrapping uses the parameter's own
+    period, so a controlled rotation is not folded by ``2π``. Disabled gates
+    are included.
 
     Args:
-        circuit: is the CircuitGenome to mutate
-        scale: scale value for the normal distribution to modify each weight
-            by.
+        circuit: The genome to mutate.
+        scale: Standard deviation of the normal noise added to each parameter.
 
     Returns:
-        False if the circuit has no weights to mutate, True otherwise.
+        ``False`` when the circuit has no parameters. ``True`` when at least
+        one parameter was perturbed.
+
+    Raises:
+        ValueError: If a parameter has no angular period.
     """
 
     modified = False
 
     for gate in circuit.gates:
         for parameter_name in gate.parameters.keys():
-            gate.parameters[parameter_name] += np.random.normal(scale=scale)
-
-            # make sure parameters stay within -pi to pi
-            if gate.parameters[parameter_name] < -math.pi:
-                gate.parameters[parameter_name] += 2.0 * math.pi
-
-            if gate.parameters[parameter_name] > math.pi:
-                gate.parameters[parameter_name] -= 2.0 * math.pi
-
+            perturbed = gate.parameters[parameter_name] + np.random.normal(scale=scale)
+            gate.parameters[parameter_name] = gate.specs.wrap_parameter(
+                parameter_name, perturbed
+            )
             modified = True
 
     return modified
