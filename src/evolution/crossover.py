@@ -9,6 +9,57 @@ from src.circuits.encoder import Encoder
 from src.circuits.gate import Gate
 
 
+def _require_angular_parameters(gate: Gate) -> None:
+    """Rejects a gate parameter that is not an angle.
+
+    Args:
+        gate: The gate whose parameters are about to be recombined.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If any parameter has no angular period. Call this before
+            writing child parameters so a failure leaves them unchanged.
+    """
+
+    for name in gate.parameters:
+        if gate.specs.get_parameter_period(name) is None:
+            raise ValueError(
+                f"'{gate.method_name}' parameter '{name}' has no angular period"
+            )
+
+
+def _periodic_line_search(
+    gate: Gate, name: str, origin: float, others: list[float], r: float
+) -> float:
+    """Steps from ``origin`` along the mean shortest displacement, then wraps.
+
+    ``D_T`` is the signed shortest step on that parameter's period. The exact
+    half-period tie is the negative one, ``-T/2``. Averaging those steps is
+    anchored to ``origin``.
+
+    Args:
+        gate: The child gate, whose specification supplies the period.
+        name: Parameter name.
+        origin: The reference angle.
+        others: Angles to step toward.
+        r: Line-search coefficient. ``1`` is the mean of the shortest steps.
+
+    Returns:
+        ``W_T(origin + r * mean(D_T(origin, other)))``.
+
+    Raises:
+        ValueError: If ``name`` has no angular period.
+    """
+
+    displacements = [
+        gate.specs.parameter_displacement(name, origin, other) for other in others
+    ]
+    mean_displacement = sum(displacements) / len(displacements)
+    return gate.specs.wrap_parameter(name, origin + (r * mean_displacement))
+
+
 def torch_simplex_crossover(
     modules: list[torch.nn.Module], r: float
 ) -> torch.nn.Module:
@@ -159,25 +210,28 @@ def binary_crossover(
     other_keep_rate: float = 0.25,
     c1: float = -2.0,
     c2: float = 0.5,
-):
-    """
-    This recombines 2 parent genomes into a new child genome. If a gate appears
-    in the best parent and the other parent it will always pass to the child. If
-    it is only in the best fit parent but not the other, it will be kept with the best_keep_rate,
-    if it only appears in other parent, it will pass to the child at other_keep_rate.
+) -> CircuitGenome:
+    """Recombines two parent genomes into ``child``.
+
+    A gate in both parents is always kept. Its parameters follow a line search
+    along the signed shortest step on each parameter's period, then that result
+    is wrapped into ``[-T/2, T/2)``. A gate in only one parent is kept at
+    ``best_keep_rate`` or ``other_keep_rate`` and copies that parent's angle.
 
     Args:
-        child: an empty CircuitGenome to have gates added to by the parents.
-        p1: The first parent to recombine. This should be the more fit parent of the two.
-        p2: The second parent to recombine.
-        best_keep_rate: is how frequently a gate from the best fit parent (but no other
-            parents) will be added to the child genome.
-        other_keep_rate: is how frequently a gate not in the best fit parent will be
-            added to the child genome.
-        c1: line search parameter for how far ahead of the more fit weight the
-            randomized line search can potentially go
-        c2: line search parameter for how far past the less fit weight the
-            randomized line search can potentially go
+        child: An empty genome that receives the recombined gates.
+        p1: The more fit parent.
+        p2: The other parent.
+        best_keep_rate: How often a gate only in ``p1`` is kept.
+        other_keep_rate: How often a gate only in ``p2`` is kept.
+        c1: Lower end of the random line-search coefficient.
+        c2: Upper end of the random line-search coefficient.
+
+    Returns:
+        ``child``, with gates and classical stages filled in.
+
+    Raises:
+        ValueError: If a recombined parameter has no angular period.
     """
 
     logger.debug("binary crossover with parents:")
@@ -211,15 +265,12 @@ def binary_crossover(
             # values
             if len(child_gate.parameters) > 0:
                 other_gate = other_gates_by_innovation[i]
+                _require_angular_parameters(child_gate)
 
                 for p, v in child_gate.parameters.items():
-                    # difference between the less fit gate parameter value and the more fit
-                    # parameter value
-                    diff = other_gate.parameters[p] - v
-
-                    # do randomized line search along that gradient with our r value
-                    line_search_value = (r * diff) + v
-
+                    line_search_value = _periodic_line_search(
+                        child_gate, p, v, [other_gate.parameters[p]], r
+                    )
                     child_gate.parameters[p] = line_search_value
 
                     logger.debug(
@@ -275,26 +326,29 @@ def n_ary_crossover(
     other_keep_rate: float = 0.25,
     c1: float = -2.0,
     c2: float = 0.5,
-):
-    """
-    This recombines 2 or more parent genomes into a new child genome. The first parent circuit is
-    considered the primary circuit. If a gate is in the primary parent and at least one other parent
-    it will always pass to the child. it is only in the primary parent but not the others, it will be
-    kept with the primary_keep_rate, if it only appears in the other parents, it will pass to the child
-    at other_keep_rate.
+) -> CircuitGenome:
+    """Recombines two or more parent genomes into ``child``.
+
+    The first parent is primary. A gate in the primary and at least one other
+    parent is always kept. Its parameters follow a line search along the mean
+    signed shortest step from the primary angle. A gate only in the other
+    parents is kept at ``other_keep_rate``. When several of them have it, the
+    child angle is the wrapped mean of the shortest steps from the first of
+    those parents.
 
     Args:
-        child: an empty CircuitGenome to have gates added to by the parents.
-        parents: a list (2 or more) of genomes to recombine, these should be ordered by fitness,
-            so the first parent in the list is the primary (best fit) parent.
-        primary_keep_rate: is how frequently a gate from the primary parent (but no other
-            parents) will be added to the child genome.
-        other_keep_rate: is how frequently a gate not in the primary parent will be
-            added to the child genome.
-        c1: line search parameter for how far ahead of the more primary weight the
-            randomized line search can potentially go.
-        c2: line search parameter for how far past the average of the other parent weights
-            the  randomized line search can potentially go.
+        child: An empty genome that receives the recombined gates.
+        parents: Parents ordered with the primary first.
+        primary_keep_rate: How often a gate only in the primary parent is kept.
+        other_keep_rate: How often a gate absent from the primary parent is kept.
+        c1: Lower end of the random line-search coefficient.
+        c2: Upper end of the random line-search coefficient.
+
+    Returns:
+        ``child``, with gates and classical stages filled in.
+
+    Raises:
+        ValueError: If a recombined parameter has no angular period.
     """
 
     logger.debug("doing n-ary crossover")
@@ -348,25 +402,21 @@ def n_ary_crossover(
             # values
             if len(child_gate.parameters) > 0:
                 other_gates = other_gates_by_innovation[i]
+                _require_angular_parameters(child_gate)
 
                 for p, v in child_gate.parameters.items():
-                    # difference between the less fit gate parameter value and the more fit
-                    # parameter value
-                    avg_value = 0.0
-                    for other_gate in other_gates:
-                        avg_value += other_gate.parameters[p]
-                    avg_value /= len(other_gates)
-
-                    diff = avg_value - v
-
-                    # do randomized line search along that gradient with our r value
-                    line_search_value = (r * diff) + v
-
+                    line_search_value = _periodic_line_search(
+                        child_gate,
+                        p,
+                        v,
+                        [other_gate.parameters[p] for other_gate in other_gates],
+                        r,
+                    )
                     child_gate.parameters[p] = line_search_value
 
                     logger.debug(
                         f"setting parameter {p} to {line_search_value}, p1 value: {v}, "
-                        f"other gates avg value: {avg_value}, r was: {r}"
+                        f"r was: {r}"
                     )
 
             child.add_existing_gate(child_gate)
@@ -405,25 +455,18 @@ def n_ary_crossover(
             # by taking one as best but that's probably a bit
             # too complicated for not much benefit
             if len(gate_list) > 1 and len(child_gate.parameters) > 0:
-                for p, v in child_gate.parameters.items():
-                    # difference between the less fit gate parameter value and the more fit
-                    # parameter value
-                    avg_value = 0.0
-
-                    # TODO: can probably remove tracking the other values for the print
-                    # statement once we know this works right
-                    other_values = []
-                    for other_gate in gate_list:
-                        v = other_gate.parameters[p]
-                        other_values.append(v)
-                        avg_value += v
-
-                    avg_value /= len(gate_list)
-
-                    child_gate.parameters[p] = avg_value
-
+                _require_angular_parameters(child_gate)
+                for p, reference in list(child_gate.parameters.items()):
+                    child_gate.parameters[p] = _periodic_line_search(
+                        child_gate,
+                        p,
+                        reference,
+                        [other_gate.parameters[p] for other_gate in gate_list],
+                        1.0,
+                    )
                     logger.debug(
-                        f"setting parameter {p} to avg of gate values {avg_value} - other values: {other_values}"
+                        f"setting parameter {p} to {child_gate.parameters[p]} "
+                        f"from reference {reference}"
                     )
 
             child.add_existing_gate(child_gate)

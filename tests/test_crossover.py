@@ -20,6 +20,8 @@ independent new module.
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 import pytest
@@ -27,8 +29,17 @@ import pytest
 from src.circuits.circuit import CircuitGenome
 from src.circuits.decoder import ClippedDecoder, initialize_decoder
 from src.circuits.encoder import IdentityEncoder, initialize_encoder
+from src.circuits.gate_specifications import GateSpecifications
+from src.circuits.pennylane_gate_specifications import pennylane_gate_specifications
+from src.circuits.qiskit_gate_specifications import qiskit_gate_specifications
 from src.circuits.registers import expand_registers
-from src.evolution.crossover import crossover_encoder_decoder, torch_simplex_crossover
+from src.evolution.crossover import (
+    binary_crossover,
+    crossover_encoder_decoder,
+    exponential_crossover,
+    n_ary_crossover,
+    torch_simplex_crossover,
+)
 
 
 def _snapshot(module: torch.nn.Module) -> dict[str, torch.Tensor]:
@@ -282,3 +293,267 @@ def test_crossover_encoder_decoder_copies_non_trainable_coders() -> None:
     # so the child coders come from the primary parent, not the others.
     assert child_encoder is parents[0].encoder
     assert child_decoder is parents[0].decoder
+
+
+def _registry(target: str) -> GateSpecifications:
+    """Returns the gate registry for ``target``.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+
+    Returns:
+        That backend's specifications.
+    """
+
+    if target == "qiskit":
+        return qiskit_gate_specifications
+    return pennylane_gate_specifications
+
+
+def _bare(target: str, number: int) -> CircuitGenome:
+    """Returns an empty genome with no classical stages.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+        number: Genome number.
+
+    Returns:
+        A genome whose encoder and decoder are ``None``.
+    """
+
+    genome = CircuitGenome(
+        genome_number=number,
+        target=target,
+        input_qubits=expand_registers({"q": 2}),
+        metadata={},
+    )
+    genome.encoder = None
+    genome.decoder = None
+    return genome
+
+
+def _share(
+    target: str, method_name: str, value_rows: list[list[float]]
+) -> list[CircuitGenome]:
+    """Returns parents that share one gate and differ only in its angles.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+        method_name: Gate method name.
+        value_rows: One angle list per parent, in specification order.
+
+    Returns:
+        One genome per row. Every copy keeps the first gate's innovation number.
+    """
+
+    specification = _registry(target)[method_name]
+    qubits = [("q", index) for index in range(specification.n_qubits)]
+    parents: list[CircuitGenome] = []
+    for number, values in enumerate(value_rows):
+        parent = _bare(target, number)
+        parameters = {
+            name: value for name, value in zip(specification.parameters, values)
+        }
+        if not parents:
+            parent.add_gate(
+                depth=0.5,
+                method_name=method_name,
+                qubits=qubits,
+                parameters=parameters,
+            )
+        else:
+            copied = parents[0].gates[0].copy()
+            copied.parameters = parameters
+            parent.add_existing_gate(copied)
+        parents.append(parent)
+    return parents
+
+
+def _child_angle(child: CircuitGenome, name: str) -> float:
+    """Returns one parameter of the child's only gate.
+
+    Args:
+        child: A genome produced by crossover.
+        name: Parameter name.
+
+    Returns:
+        That parameter's value.
+    """
+
+    return float(child.gates[0].parameters[name])
+
+
+def test_binary_crossover_uses_the_short_arc() -> None:
+    """Parents near opposite sides of ``±π`` meet at ``-π``, not at ``0``.
+
+    ``c1=c2`` fixes the line-search coefficient without patching
+    ``random.uniform``, which this function also uses for keep rates.
+    Shifting a parent by ``2π`` does not change the child.
+    """
+
+    origin = math.pi - 0.1
+    other = -math.pi + 0.1
+    parents = _share("qiskit", "rx", [[origin], [other]])
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+    assert _child_angle(child, "theta") == pytest.approx(-math.pi)
+
+    shifted = _share("qiskit", "rx", [[origin], [other + 2.0 * math.pi]])
+    shifted_child = _bare("qiskit", 11)
+    binary_crossover(shifted_child, shifted[0], shifted[1], c1=0.5, c2=0.5)
+    assert _child_angle(shifted_child, "theta") == pytest.approx(
+        _child_angle(child, "theta"), abs=1e-8
+    )
+    assert parents[0].gates[0].parameters["theta"] == pytest.approx(origin)
+
+
+def test_binary_crossover_on_pennylane_uses_the_short_arc() -> None:
+    """PennyLane ``RX`` stores its angle as ``phi`` and uses the same short arc."""
+
+    parents = _share("pennylane", "rx", [[math.pi - 0.1], [-math.pi + 0.1]])
+    child = _bare("pennylane", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+    assert _child_angle(child, "phi") == pytest.approx(-math.pi)
+
+
+def test_zero_line_search_wraps_the_primary_angle() -> None:
+    """``r=0`` stores the wrapped primary angle, not the raw float."""
+
+    parents = _share("qiskit", "rx", [[math.pi + 0.5], [0.2]])
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.0, c2=0.0)
+    assert _child_angle(child, "theta") == pytest.approx(-math.pi + 0.5)
+
+
+def test_antipodal_binary_crossover_is_deterministic() -> None:
+    """A step of exactly half a period takes the negative direction, ``-π/2``."""
+
+    def child_angle() -> float:
+        parents = _share("qiskit", "rx", [[0.0], [math.pi]])
+        child = _bare("qiskit", 10)
+        binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+        return _child_angle(child, "theta")
+
+    assert child_angle() == pytest.approx(-math.pi / 2.0)
+    assert child_angle() == pytest.approx(child_angle())
+
+
+def test_n_ary_matched_crossover_is_invariant_to_full_periods() -> None:
+    """A full-period shift of a secondary parent does not change the child."""
+
+    origin = math.pi - 0.1
+    other = -math.pi + 0.1
+    parents = _share("qiskit", "rx", [[origin], [other]])
+    child = _bare("qiskit", 10)
+    n_ary_crossover(child, parents, c1=0.5, c2=0.5)
+    assert _child_angle(child, "theta") == pytest.approx(-math.pi)
+
+    shifted = _share("qiskit", "rx", [[origin], [other + 4.0 * math.pi]])
+    shifted_child = _bare("qiskit", 11)
+    n_ary_crossover(shifted_child, shifted, c1=0.5, c2=0.5)
+    # A float that lands an ulp inside +π stays +π. That is the same angle as
+    # -π, which is where the exact half-period tie is stored.
+    assert qiskit_gate_specifications["rx"].parameter_displacement(
+        "theta",
+        _child_angle(child, "theta"),
+        _child_angle(shifted_child, "theta"),
+    ) == pytest.approx(0.0, abs=1e-8)
+
+    crx = _share("qiskit", "crx", [[0.5], [0.5 + 4.0 * math.pi]])
+    crx_child = _bare("qiskit", 12)
+    n_ary_crossover(crx_child, crx, c1=0.5, c2=0.5)
+    assert _child_angle(crx_child, "theta") == pytest.approx(0.5)
+
+    crx_shifted = _share("qiskit", "crx", [[0.5], [0.5 + 8.0 * math.pi]])
+    crx_shifted_child = _bare("qiskit", 13)
+    n_ary_crossover(crx_shifted_child, crx_shifted, c1=0.5, c2=0.5)
+    assert _child_angle(crx_shifted_child, "theta") == pytest.approx(0.5, abs=1e-8)
+
+
+def test_n_ary_secondary_only_crossover_is_invariant_to_full_periods() -> None:
+    """Gates absent from the primary parent still recombine on the short arc.
+
+    ``other_keep_rate`` is above 1 so the keep-rate draw cannot drop the gate.
+    The reference angle is the first secondary parent.
+    """
+
+    origin = math.pi - 0.1
+    other = -math.pi + 0.1
+    secondaries = _share("qiskit", "rx", [[origin], [other]])
+    primary = _bare("qiskit", 20)
+    child = _bare("qiskit", 21)
+    n_ary_crossover(child, [primary, *secondaries], other_keep_rate=2.0, c1=0.5, c2=0.5)
+    assert _child_angle(child, "theta") == pytest.approx(-math.pi)
+
+    shifted = _share("qiskit", "rx", [[origin + 2.0 * math.pi], [other]])
+    shifted_child = _bare("qiskit", 22)
+    n_ary_crossover(
+        shifted_child,
+        [_bare("qiskit", 23), *shifted],
+        other_keep_rate=2.0,
+        c1=0.5,
+        c2=0.5,
+    )
+    assert _child_angle(shifted_child, "theta") == pytest.approx(-math.pi, abs=1e-8)
+
+    crx = _share("qiskit", "crx", [[0.5], [1.5]])
+    crx_child = _bare("qiskit", 24)
+    n_ary_crossover(
+        crx_child, [_bare("qiskit", 25), *crx], other_keep_rate=2.0, c1=1.0, c2=1.0
+    )
+    shifted_crx = _share("qiskit", "crx", [[0.5 + 4.0 * math.pi], [1.5]])
+    shifted_crx_child = _bare("qiskit", 26)
+    n_ary_crossover(
+        shifted_crx_child,
+        [_bare("qiskit", 27), *shifted_crx],
+        other_keep_rate=2.0,
+        c1=1.0,
+        c2=1.0,
+    )
+    assert _child_angle(shifted_crx_child, "theta") == pytest.approx(
+        _child_angle(crx_child, "theta"), abs=1e-8
+    )
+
+
+def test_n_ary_controlled_u_uses_each_parameter_period() -> None:
+    """A ``2π`` shift is half a period for ``theta`` and a full period for ``phi``.
+
+    Half a period takes the negative step, so ``theta`` moves to ``0.3 - π``.
+    ``phi`` is unchanged.
+    """
+
+    two_pi = 2.0 * math.pi
+    parents = _share(
+        "qiskit",
+        "cu",
+        [[0.3, 0.4, 0.0, 0.0], [0.3 + two_pi, 0.4 + two_pi, 0.0, 0.0]],
+    )
+    child = _bare("qiskit", 10)
+    n_ary_crossover(child, parents, c1=0.5, c2=0.5)
+    assert _child_angle(child, "theta") == pytest.approx(0.3 - math.pi)
+    assert child.gates[0].parameters["phi"] == pytest.approx(0.4)
+
+
+def test_exponential_crossover_copies_angles_unchanged() -> None:
+    """Exponential crossover copies the stored float, including one past ``π``."""
+
+    outside = 10.0
+    first = _share("qiskit", "rx", [[outside]])
+    first[0].gates[0].depth = 0.2
+    second = _share("qiskit", "rx", [[outside]])
+    second[0].gates[0].depth = 0.8
+    child = _bare("qiskit", 10)
+    exponential_crossover(child, first[0], second[0])
+    assert child.gates
+    for gate in child.gates:
+        assert gate.parameters["theta"] == pytest.approx(outside)
+
+
+def test_binary_crossover_rejects_a_non_angle_before_inserting_the_gate() -> None:
+    """A rotation vector raises, and the child does not receive that gate."""
+
+    parents = _share("qiskit", "rv", [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+    child = _bare("qiskit", 10)
+    with pytest.raises(ValueError, match="no angular period"):
+        binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+    assert child.gates == []
