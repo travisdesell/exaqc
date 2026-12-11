@@ -249,9 +249,19 @@ def add_gate(
         depth: Depth in ``(0, 1)`` chosen by the caller. ``None`` draws one.
 
     Returns:
-        ``False`` when the circuit does not have enough qubits, or when a
-        parameter has no angular period. ``True`` when the gate was inserted.
+        ``False`` when a parameter has no angular period, or when the circuit
+        does not have enough qubits. ``True`` when the gate was inserted.
     """
+
+    # Reject a non-angle before depth and qubit selection, so those draws are
+    # not consumed for a gate that cannot be initialized.
+    for parameter_name in gate_specification.parameters:
+        if gate_specification.get_parameter_period(parameter_name) is None:
+            logger.debug(
+                f"not adding {gate_specification.method_name}: parameter "
+                f"'{parameter_name}' has no angular period"
+            )
+            return False
 
     # make sure there are enough qubits in the quantum circuit to
     # be able to add the gate
@@ -413,17 +423,6 @@ def add_gate(
                 if index in possible_input_indexes:
                     possible_input_indexes.remove(index)
 
-    # A parameter with no angular period (a rotation vector, a Pauli string, or
-    # Qiskit mcx's unused theta) cannot be sampled. Reject the gate before
-    # insertion so no innovation number is consumed.
-    for parameter_name in gate_specification.parameters:
-        if gate_specification.get_parameter_period(parameter_name) is None:
-            logger.debug(
-                f"not adding {gate_specification.method_name}: parameter "
-                f"'{parameter_name}' has no angular period"
-            )
-            return False
-
     gate_parameters = {}
     for parameter_name in gate_specification.parameters:
         gate_parameters[parameter_name] = gate_specification.sample_parameter(
@@ -523,7 +522,8 @@ def mutate_some_weights(
         one parameter was replaced.
 
     Raises:
-        ValueError: If a selected parameter has no angular period.
+        ValueError: If a selected parameter has no angular period. No selected
+            parameter is replaced when this happens.
     """
 
     gate_parameter_pairs = []
@@ -540,10 +540,14 @@ def mutate_some_weights(
 
     # modify at least one parameter
     n_modifications = max(1, round(percentage * len(gate_parameter_pairs)))
+    selected = gate_parameter_pairs[:n_modifications]
+    for gate, parameter_name in selected:
+        if gate.specs.get_parameter_period(parameter_name) is None:
+            raise ValueError(
+                f"'{gate.method_name}' parameter '{parameter_name}' has no angular period"
+            )
 
-    for i in range(n_modifications):
-        gate, parameter_name = gate_parameter_pairs[i]
-
+    for gate, parameter_name in selected:
         gate.parameters[parameter_name] = gate.specs.sample_parameter(parameter_name)
 
     return True
@@ -568,17 +572,29 @@ def mutate_all_weights(
         one parameter was perturbed.
 
     Raises:
-        ValueError: If a parameter has no angular period.
+        ValueError: If a parameter has no angular period. No parameter is
+            changed when this happens, including a string that cannot be added
+            to the noise.
     """
 
-    modified = False
+    pairs = [
+        (gate, parameter_name)
+        for gate in circuit.gates
+        for parameter_name in gate.parameters.keys()
+    ]
+    if len(pairs) == 0:
+        return False
 
-    for gate in circuit.gates:
-        for parameter_name in gate.parameters.keys():
-            perturbed = gate.parameters[parameter_name] + np.random.normal(scale=scale)
-            gate.parameters[parameter_name] = gate.specs.wrap_parameter(
-                parameter_name, perturbed
+    for gate, parameter_name in pairs:
+        if gate.specs.get_parameter_period(parameter_name) is None:
+            raise ValueError(
+                f"'{gate.method_name}' parameter '{parameter_name}' has no angular period"
             )
-            modified = True
 
-    return modified
+    for gate, parameter_name in pairs:
+        perturbed = gate.parameters[parameter_name] + np.random.normal(scale=scale)
+        gate.parameters[parameter_name] = gate.specs.wrap_parameter(
+            parameter_name, perturbed
+        )
+
+    return True
