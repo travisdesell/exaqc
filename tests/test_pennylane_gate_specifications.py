@@ -1,10 +1,39 @@
 import inspect
+import math
+
 import pytest
 import warnings
 import pennylane as qml
 from pennylane.operation import Operation
 
 from src.circuits.pennylane_gate_specifications import pennylane_gate_specifications
+
+_TWO_PI = 2.0 * math.pi
+_FOUR_PI = 4.0 * math.pi
+
+#: Period of every parameterized PennyLane gate, including gates excluded from search.
+_EXPECTED_PERIODS: dict[str, dict[str, float | None]] = {
+    "cp": {"phi": _TWO_PI},
+    "crx": {"phi": _FOUR_PI},
+    "cry": {"phi": _FOUR_PI},
+    "crz": {"phi": _FOUR_PI},
+    "cu": {"theta": _FOUR_PI, "phi": _TWO_PI, "lam": _TWO_PI, "gamma": _TWO_PI},
+    "mcp": {"theta": _TWO_PI},
+    "mcrx": {"theta": _FOUR_PI},
+    "mcry": {"theta": _FOUR_PI},
+    "mcrz": {"theta": _FOUR_PI},
+    "rx": {"phi": _TWO_PI},
+    "ry": {"phi": _TWO_PI},
+    "rz": {"phi": _TWO_PI},
+    "r": {"theta": _TWO_PI, "phi": _TWO_PI},
+    "rv": {"vx": None, "vy": None, "vz": None},
+    "rxx": {"phi": _TWO_PI},
+    "ryy": {"phi": _TWO_PI},
+    "rzz": {"phi": _TWO_PI},
+    "rzx": {"theta": _TWO_PI},
+    "p": {"phi": _TWO_PI},
+    "u": {"theta": _TWO_PI, "phi": _TWO_PI, "delta": _TWO_PI},
+}
 
 
 @pytest.mark.parametrize("gate_method_name", list(pennylane_gate_specifications.keys()))
@@ -87,3 +116,23 @@ def test_gate_specification_pennylane(gate_method_name: str):
         f"Mismatch in gate '{gate_method_name}': "
         f"expected {spec_args}, found {required_args}"
     )
+
+
+def test_parameter_periods_cover_every_pennylane_parameter() -> None:
+    """Every PennyLane parameter has the period from the registry audit.
+
+    This includes gates with ``needs_validation=True``. The reflection test
+    above skips those, and a missing period must not default to ``2π``.
+    """
+
+    parameterized = {
+        method_name
+        for method_name, spec in pennylane_gate_specifications.items()
+        if spec.parameters
+    }
+    assert parameterized == set(_EXPECTED_PERIODS)
+    for method_name, spec in pennylane_gate_specifications.items():
+        if not spec.parameters:
+            assert spec.parameter_periods == {}
+            continue
+        assert spec.parameter_periods == _EXPECTED_PERIODS[method_name]

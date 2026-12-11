@@ -15,8 +15,110 @@ The key for an entry is the method name to be used on the QuantumCircuit object.
 from __future__ import annotations
 
 import argparse
+import math
+import random
 
 from loguru import logger
+
+
+def _positive_period(period: object, gate_name: str, parameter_name: str) -> float:
+    """Returns ``period`` as a positive finite float.
+
+    Args:
+        period: The declared period, in radians.
+        gate_name: Gate name, used in the error message.
+        parameter_name: Parameter name, used in the error message.
+
+    Returns:
+        ``period`` as a float.
+
+    Raises:
+        ValueError: If ``period`` is not a positive finite real number.
+    """
+
+    if isinstance(period, bool):
+        raise ValueError(
+            f"parameter period for '{gate_name}' parameter '{parameter_name}' "
+            f"must be a positive finite number or None, but found {period!r}"
+        )
+    try:
+        number = float(period)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"parameter period for '{gate_name}' parameter '{parameter_name}' "
+            f"must be a positive finite number or None, but found {period!r}"
+        ) from error
+    if not math.isfinite(number) or number <= 0.0:
+        raise ValueError(
+            f"parameter period for '{gate_name}' parameter '{parameter_name}' "
+            f"must be a positive finite number or None, but found {period!r}"
+        )
+    return number
+
+
+def _finite_real(value: object, description: str) -> float:
+    """Returns ``value`` as a finite float.
+
+    Args:
+        value: A real number or a real numpy scalar.
+        description: What ``value`` is, used in the error message.
+
+    Returns:
+        ``value`` as a finite float.
+
+    Raises:
+        ValueError: If ``value`` is not a finite real number.
+    """
+
+    if isinstance(value, bool):
+        raise ValueError(f"{description} {value!r} is not a finite real number")
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"{description} {value!r} is not a finite real number"
+        ) from error
+    if not math.isfinite(number):
+        raise ValueError(f"{description} {value!r} is not a finite real number")
+    return number
+
+
+def _parameter_periods(
+    gate_name: str,
+    parameters: list[str],
+    parameter_periods: dict[str, float | None] | None,
+) -> dict[str, float | None]:
+    """Copies and checks a gate's parameter-period map.
+
+    Args:
+        gate_name: Gate name, used in the error message.
+        parameters: Parameter names, in the order the gate accepts them.
+        parameter_periods: Declared periods. ``None`` is an empty map.
+
+    Returns:
+        A new dict whose keys are ``parameters`` in that order. Values are positive
+        finite periods or ``None``.
+
+    Raises:
+        ValueError: If the map does not name exactly ``parameters``, or a period is
+            not ``None`` or a positive finite number.
+    """
+
+    supplied = {} if parameter_periods is None else dict(parameter_periods)
+    declared = list(parameters)
+    if set(supplied) != set(declared):
+        raise ValueError(
+            f"parameter periods for '{gate_name}' must match parameters {declared}, "
+            f"but found {sorted(supplied)}"
+        )
+    return {
+        parameter_name: (
+            None
+            if supplied[parameter_name] is None
+            else _positive_period(supplied[parameter_name], gate_name, parameter_name)
+        )
+        for parameter_name in declared
+    }
 
 
 class GateSpecification:
@@ -29,6 +131,7 @@ class GateSpecification:
         pennylane_op: str | None = None,
         cnot_count: int = 0,
         rot_count: int = 0,
+        parameter_periods: dict[str, float | None] | None = None,
     ):
         """
         Initializes a gate specification object which tracks the qiskit method name, formal name,
@@ -50,6 +153,18 @@ class GateSpecification:
                 hardware-native basis. Like ``cnot_count`` this is decomposition cost rather than the number
                 of parameters the gate itself accepts -- e.g. ``crx`` takes one parameter but decomposes into
                 two rotations.
+            parameter_periods: period of each entry in ``parameters``, in radians. A positive finite
+                number is an angular period. ``None`` means the coordinate is not an angle and must not
+                be sampled or wrapped. Keys must match ``parameters`` exactly. There is no default period:
+                a parameterized gate that omits this map is an error. A gate with no parameters takes
+                ``None`` or an empty map.
+
+        Returns:
+            None.
+
+        Raises:
+            ValueError: If ``parameter_periods`` does not name exactly ``parameters``, or a period is not
+                ``None`` or a positive finite number.
         """
 
         self.name = name
@@ -59,6 +174,7 @@ class GateSpecification:
         self.pennylane_op = pennylane_op
         self.cnot_count = cnot_count
         self.rot_count = rot_count
+        self.parameter_periods = _parameter_periods(name, parameters, parameter_periods)
 
         # this will be set when when the GateSpecification is added to a
         # GateSpecifications object in the __setitem__ method.
@@ -98,6 +214,106 @@ class GateSpecification:
         For PennyLane, all gates take a single 'wires' argument at runtime.
         """
         return ["wires"]
+
+    def get_parameter_period(self, name: str) -> float | None:
+        """Returns the period of one parameter.
+
+        Args:
+            name: Parameter name. It must be one of ``parameters``.
+
+        Returns:
+            The period in radians, or ``None`` when the coordinate is not an angle.
+
+        Raises:
+            ValueError: If ``name`` is not a parameter of this gate.
+        """
+
+        if name not in self.parameter_periods:
+            raise ValueError(f"'{self.name}' has no parameter '{name}'")
+        return self.parameter_periods[name]
+
+    def sample_parameter(self, name: str) -> float:
+        """Draws one angle uniformly from the parameter's fundamental domain.
+
+        The draw is ``random.uniform(-T/2, T/2)`` followed by :meth:`wrap_parameter`,
+        so a sample that lands on the upper endpoint is folded to ``-T/2``. This uses
+        the global ``random`` generator, the same one gate initialization already uses.
+
+        Args:
+            name: Parameter name.
+
+        Returns:
+            A value in ``[-T/2, T/2)``.
+
+        Raises:
+            ValueError: If ``name`` is unknown or the parameter has no angular period.
+        """
+
+        period = self.get_parameter_period(name)
+        if period is None:
+            raise ValueError(
+                f"'{self.name}' parameter '{name}' has no angular period to sample"
+            )
+        half = period / 2.0
+        return self.wrap_parameter(name, random.uniform(-half, half))
+
+    def wrap_parameter(self, name: str, value: float) -> float:
+        """Folds an angle into the half-open fundamental domain.
+
+        ``W_T(x) = ((x + T/2) mod T) - T/2``. A result on the positive boundary
+        ``+T/2`` is mapped to ``-T/2``, so ``W_T(T/2) = -T/2`` and ``W_T(T) = 0``.
+        The image is ``[-T/2, T/2)``.
+
+        Args:
+            name: Parameter name.
+            value: Angle in radians. Numpy scalars are accepted.
+
+        Returns:
+            The wrapped angle.
+
+        Raises:
+            ValueError: If ``name`` is unknown, the parameter has no angular period,
+                or ``value`` is not a finite real number.
+        """
+
+        period = self.get_parameter_period(name)
+        if period is None:
+            raise ValueError(
+                f"'{self.name}' parameter '{name}' has no angular period to wrap"
+            )
+        number = _finite_real(value, f"'{self.name}' parameter '{name}'")
+        half = period / 2.0
+        wrapped = (number + half) % period - half
+        if math.isclose(wrapped, half, rel_tol=0.0, abs_tol=1e-9):
+            return -half
+        return wrapped
+
+    def parameter_displacement(self, name: str, origin: float, other: float) -> float:
+        """Returns the signed shortest step from ``origin`` to ``other``.
+
+        ``D_T(origin, other) = W_T(other - origin)``, in ``[-T/2, T/2)``. The two
+        directions at exactly half a period are the same length; this picks the
+        negative one, ``-T/2``, because that is where :meth:`wrap_parameter` puts
+        the positive boundary. Averaging these displacements is anchored to
+        ``origin``. It is not a circular mean that stays the same if a different
+        parent is chosen as the reference.
+
+        Args:
+            name: Parameter name.
+            origin: The reference angle, in radians.
+            other: The angle to reach, in radians.
+
+        Returns:
+            The signed displacement in ``[-T/2, T/2)``.
+
+        Raises:
+            ValueError: If ``name`` is unknown, the parameter has no angular period,
+                or either angle is not a finite real number.
+        """
+
+        start = _finite_real(origin, f"'{self.name}' parameter '{name}' origin")
+        end = _finite_real(other, f"'{self.name}' parameter '{name}' other")
+        return self.wrap_parameter(name, end - start)
 
 
 class GateSpecifications:

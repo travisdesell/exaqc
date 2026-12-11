@@ -1,4 +1,11 @@
+import math
+
 from src.circuits.gate_specifications import GateSpecification, GateSpecifications
+
+#: Measurement period of an angle whose shift by one turn is a global phase or exact.
+_TWO_PI = 2.0 * math.pi
+#: Measurement period of a controlled rotation, whose shift by one turn is a relative phase.
+_FOUR_PI = 4.0 * math.pi
 
 pennylane_gate_specifications = GateSpecifications(target="pennylane")
 
@@ -62,6 +69,7 @@ pennylane_gate_specifications["cp"] = GateSpecification(
     name="Controlled Phase",
     qubits=["control_qubit", "target_qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="ControlledPhaseShift",
 )
 
@@ -71,6 +79,7 @@ pennylane_gate_specifications["crx"] = GateSpecification(
     name="Controlled RX",
     qubits=["control_qubit", "target_qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _FOUR_PI},
     pennylane_op="CRX",
 )
 
@@ -80,6 +89,7 @@ pennylane_gate_specifications["cry"] = GateSpecification(
     name="Controlled RY",
     qubits=["control_qubit", "target_qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _FOUR_PI},
     pennylane_op="CRY",
 )
 
@@ -89,6 +99,7 @@ pennylane_gate_specifications["crz"] = GateSpecification(
     name="Controlled RZ",
     qubits=["control_qubit", "target_qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _FOUR_PI},
     pennylane_op="CRZ",
 )
 
@@ -123,6 +134,12 @@ pennylane_gate_specifications["cu"] = GateSpecification(
     name="Controlled U",
     qubits=["control_qubit", "target_qubit"],
     parameters=["theta", "phi", "lam", "gamma"],
+    parameter_periods={
+        "theta": _FOUR_PI,
+        "phi": _TWO_PI,
+        "lam": _TWO_PI,
+        "gamma": _TWO_PI,
+    },
     needs_validation=True,
 )
 
@@ -173,6 +190,7 @@ pennylane_gate_specifications["mcp"] = GateSpecification(
     name="Multi-Controlled Phase",
     qubits=["control_qubits...", "target_qubit"],
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     needs_validation=True,
 )
 
@@ -182,6 +200,7 @@ pennylane_gate_specifications["mcrx"] = GateSpecification(
     name="Multi-Controlled X Rotation",
     qubits=["control_qubits...", "target_qubit"],
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     needs_validation=True,
 )
 
@@ -191,6 +210,7 @@ pennylane_gate_specifications["mcry"] = GateSpecification(
     name="Multi-Controlled Y Rotation",
     qubits=["control_qubits...", "target_qubit"],
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     needs_validation=True,
 )
 
@@ -200,6 +220,7 @@ pennylane_gate_specifications["mcrz"] = GateSpecification(
     name="Multi-Controlled Z Rotation",
     qubits=["control_qubits...", "target_qubit"],
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     needs_validation=True,
 )
 
@@ -282,6 +303,7 @@ pennylane_gate_specifications["rx"] = GateSpecification(
     name="RX",
     qubits=["qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="RX",
 )
 
@@ -291,6 +313,7 @@ pennylane_gate_specifications["ry"] = GateSpecification(
     name="RY",
     qubits=["qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="RY",
 )
 
@@ -300,6 +323,7 @@ pennylane_gate_specifications["rz"] = GateSpecification(
     name="RZ",
     qubits=["qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="RZ",
 )
 
@@ -309,6 +333,7 @@ pennylane_gate_specifications["r"] = GateSpecification(
     name="R",
     qubits=["qubit"],
     parameters=["theta", "phi"],
+    parameter_periods={"theta": _TWO_PI, "phi": _TWO_PI},
     needs_validation=True,
 )
 
@@ -318,6 +343,7 @@ pennylane_gate_specifications["rv"] = GateSpecification(
     name="RV",
     qubits=["qubit"],
     parameters=["vx", "vy", "vz"],
+    parameter_periods={"vx": None, "vy": None, "vz": None},
     needs_validation=True,
 )
 
@@ -330,6 +356,7 @@ pennylane_gate_specifications["rxx"] = GateSpecification(
     name="RXX",
     qubits=["qubit1", "qubit2"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="IsingXX",
 )
 
@@ -339,6 +366,7 @@ pennylane_gate_specifications["ryy"] = GateSpecification(
     name="RYY",
     qubits=["qubit1", "qubit2"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="IsingYY",
 )
 
@@ -348,6 +376,7 @@ pennylane_gate_specifications["rzz"] = GateSpecification(
     name="RZZ",
     qubits=["qubit1", "qubit2"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="IsingZZ",
 )
 
@@ -357,6 +386,7 @@ pennylane_gate_specifications["rzx"] = GateSpecification(
     name="RZX",
     qubits=["qubit1", "qubit2"],
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     needs_validation=True,
 )
 
@@ -386,6 +416,7 @@ pennylane_gate_specifications["p"] = GateSpecification(
     name="Phase",
     qubits=["qubit"],
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     pennylane_op="PhaseShift",
 )
 
@@ -395,5 +426,6 @@ pennylane_gate_specifications["u"] = GateSpecification(
     name="U",
     qubits=["qubit"],
     parameters=["theta", "phi", "delta"],
+    parameter_periods={"theta": _TWO_PI, "phi": _TWO_PI, "delta": _TWO_PI},
     pennylane_op="U3",
 )
