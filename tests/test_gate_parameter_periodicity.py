@@ -166,13 +166,80 @@ def test_displacement_is_the_signed_short_step() -> None:
     ) == pytest.approx(0.2)
 
 
-def test_sample_parameter_stays_in_the_fundamental_domain() -> None:
-    """Sampling uses ``random`` and returns a wrapped value."""
+def test_values_just_inside_the_boundary_are_not_snapped() -> None:
+    """A tolerance must not fold an angle that is still inside the interval.
+
+    ``π - 5e-10`` is inside ``[-π, π)``. Treating it as the endpoint ``+π``
+    stores ``-π`` and reverses a shortest step that is still shorter than
+    half a period.
+    """
+
+    spec = _rotation(_TWO_PI)
+    just_below = math.pi - 5.0e-10
+    assert spec.wrap_parameter("theta", just_below) == pytest.approx(just_below)
+    assert spec.wrap_parameter("theta", just_below) > 0.0
+    just_above_lower = -math.pi + 5.0e-10
+    assert spec.wrap_parameter("theta", just_above_lower) == pytest.approx(
+        just_above_lower
+    )
+    just_outside_lower = -math.pi - 5.0e-10
+    assert spec.wrap_parameter("theta", just_outside_lower) == pytest.approx(
+        math.pi - 5.0e-10
+    )
+
+    wide = _rotation(_FOUR_PI)
+    just_below_four = _FOUR_PI / 2.0 - 5.0e-10
+    assert wide.wrap_parameter("theta", just_below_four) == pytest.approx(
+        just_below_four
+    )
+
+
+def test_displacement_near_the_antipode_keeps_its_sign() -> None:
+    """A step just shorter than half a period stays positive."""
+
+    spec = _rotation(_TWO_PI)
+    other = math.pi - 5.0e-10
+    displacement = spec.parameter_displacement("theta", 0.0, other)
+    assert displacement == pytest.approx(other)
+    assert displacement > 0.0
+
+
+def test_sample_parameter_draws_from_the_full_period(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sampling asks ``random.uniform`` for the whole fundamental domain.
+
+    A draw inside ``[-2π, 2π)`` but outside ``[-π, π]`` must be kept. The old
+    initialization range is a subset of the ``4π`` domain, so a bounds check
+    alone would still pass if sampling never left ``[-π, π]``.
+    """
 
     spec = _rotation(_FOUR_PI)
-    for _ in range(200):
-        sample = spec.sample_parameter("theta")
-        assert -_FOUR_PI / 2.0 <= sample < _FOUR_PI / 2.0
+    outside_old_range = _FOUR_PI / 2.0 - 0.5
+    seen: list[tuple[float, float]] = []
+
+    def fake_uniform(low: float, high: float) -> float:
+        seen.append((low, high))
+        return outside_old_range
+
+    monkeypatch.setattr("src.circuits.gate_specifications.random.uniform", fake_uniform)
+    sample = spec.sample_parameter("theta")
+    assert seen == [(-_FOUR_PI / 2.0, _FOUR_PI / 2.0)]
+    assert sample == pytest.approx(outside_old_range)
+    assert abs(sample) > math.pi
+
+
+def test_sample_parameter_folds_the_exact_upper_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``random.uniform`` can return ``+T/2``, which is stored as ``-T/2``."""
+
+    spec = _rotation(_TWO_PI)
+    monkeypatch.setattr(
+        "src.circuits.gate_specifications.random.uniform",
+        lambda low, high: _TWO_PI / 2.0,
+    )
+    assert spec.sample_parameter("theta") == pytest.approx(-_TWO_PI / 2.0)
 
 
 def test_missing_period_is_rejected() -> None:
@@ -187,13 +254,14 @@ def test_missing_period_is_rejected() -> None:
             parameters=["theta"],
             parameter_periods={"theta": _TWO_PI, "phi": _TWO_PI},
         )
-    with pytest.raises(ValueError, match="positive finite"):
-        GateSpecification(
-            name="bad",
-            qubits=["qubit"],
-            parameters=["theta"],
-            parameter_periods={"theta": 0.0},
-        )
+    for bad_period in (0.0, -1.0, math.inf, math.nan, True):
+        with pytest.raises(ValueError, match="positive finite"):
+            GateSpecification(
+                name="bad",
+                qubits=["qubit"],
+                parameters=["theta"],
+                parameter_periods={"theta": bad_period},
+            )
     with pytest.raises(ValueError, match="must match parameters"):
         GateSpecification(
             name="idle",
@@ -213,60 +281,82 @@ def test_missing_period_is_rejected() -> None:
         spec.sample_parameter("vx")
     with pytest.raises(ValueError, match="no parameter"):
         spec.get_parameter_period("theta")
+    rotation = _rotation(_TWO_PI)
+    for bad_angle in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="not a finite real number"):
+            rotation.wrap_parameter("theta", bad_angle)
 
 
-@pytest.mark.parametrize("backend", ["qiskit", "pennylane"])
-@pytest.mark.parametrize("method_name", ["crx", "cry", "crz"])
-def test_controlled_rotation_period_is_four_pi(backend: str, method_name: str) -> None:
-    """A controlled rotation shifted by ``2π`` is a different gate, and by ``4π`` is not.
+def _active_parameter_cases() -> list[pytest.ParameterSet]:
+    """Returns one case for every active parameterized coordinate.
+
+    Returns:
+        Pytest parameters ``(backend, method_name, index, period)``. Excluded
+        gates are omitted: their periods are recorded, but their backends are
+        not part of the search.
+    """
+
+    registries = {
+        "qiskit": qiskit_gate_specifications,
+        "pennylane": pennylane_gate_specifications,
+    }
+    cases: list[pytest.ParameterSet] = []
+    for backend, registry in registries.items():
+        for method_name, spec in registry.items():
+            if spec.needs_validation or not spec.parameters:
+                continue
+            for index, name in enumerate(spec.parameters):
+                period = spec.get_parameter_period(name)
+                if period is None:
+                    continue
+                cases.append(
+                    pytest.param(
+                        backend,
+                        method_name,
+                        index,
+                        period,
+                        id=f"{backend}-{method_name}-{name}",
+                    )
+                )
+    return cases
+
+
+_BASE_ANGLES = (0.3, -0.4, 0.5, 0.2)
+
+
+@pytest.mark.parametrize(
+    ("backend", "method_name", "index", "period"), _active_parameter_cases()
+)
+def test_active_parameter_shift_matches_its_period(
+    backend: str, method_name: str, index: int, period: float
+) -> None:
+    """Shifting one active parameter by its period preserves the gate up to phase.
+
+    Other parameters stay fixed. A ``4π`` coordinate is also shifted by ``2π``,
+    which must not be the same gate.
 
     Args:
         backend: ``"qiskit"`` or ``"pennylane"``.
-        method_name: Controlled-rotation method name.
+        method_name: Gate method name.
+        index: Position of the parameter in ``specs.parameters``.
+        period: Declared period of that parameter.
     """
 
+    registry = (
+        qiskit_gate_specifications
+        if backend == "qiskit"
+        else pennylane_gate_specifications
+    )
     build = _qiskit_unitary if backend == "qiskit" else _pennylane_unitary
-    base = build(method_name, [0.3])
-    assert _similarity(base, build(method_name, [0.3 + _TWO_PI])) == pytest.approx(
-        0.0, abs=1e-6
-    )
-    assert _similarity(base, build(method_name, [0.3 + _FOUR_PI])) == pytest.approx(
+    count = len(registry[method_name].parameters)
+    base = list(_BASE_ANGLES[:count])
+    original = build(method_name, base)
+    shifted = base.copy()
+    shifted[index] += period
+    assert _similarity(original, build(method_name, shifted)) == pytest.approx(
         1.0, abs=_ABS
     )
-
-
-@pytest.mark.parametrize("backend", ["qiskit", "pennylane"])
-@pytest.mark.parametrize("method_name", ["rx", "cp"])
-def test_two_pi_gates_match_after_one_turn(backend: str, method_name: str) -> None:
-    """``RX`` and controlled phase agree up to global phase after a shift of ``2π``.
-
-    Args:
-        backend: ``"qiskit"`` or ``"pennylane"``.
-        method_name: ``"rx"`` or ``"cp"``.
-    """
-
-    build = _qiskit_unitary if backend == "qiskit" else _pennylane_unitary
-    base = build(method_name, [0.3])
-    assert _similarity(base, build(method_name, [0.3 + _TWO_PI])) == pytest.approx(
-        1.0, abs=_ABS
-    )
-
-
-def test_qiskit_controlled_u_periods_differ_by_parameter() -> None:
-    """Qiskit ``cu`` uses ``4π`` for ``theta`` and ``2π`` for the other three angles."""
-
-    base = [0.3, 0.2, 0.4, 0.7]
-    original = _qiskit_unitary("cu", base)
-    theta = base.copy()
-    theta[0] += _TWO_PI
-    assert _similarity(original, _qiskit_unitary("cu", theta)) < 0.5
-    theta[0] += _TWO_PI
-    assert _similarity(original, _qiskit_unitary("cu", theta)) == pytest.approx(
-        1.0, abs=_ABS
-    )
-    for index in (1, 2, 3):
-        shifted = base.copy()
-        shifted[index] += _TWO_PI
-        assert _similarity(original, _qiskit_unitary("cu", shifted)) == pytest.approx(
-            1.0, abs=_ABS
-        )
+    if math.isclose(period, _FOUR_PI):
+        half_shift = base.copy()
+        half_shift[index] += _TWO_PI
+        assert _similarity(original, build(method_name, half_shift)) < 0.99

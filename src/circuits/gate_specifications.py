@@ -260,9 +260,11 @@ class GateSpecification:
     def wrap_parameter(self, name: str, value: float) -> float:
         """Folds an angle into the half-open fundamental domain.
 
-        ``W_T(x) = ((x + T/2) mod T) - T/2``. A result on the positive boundary
-        ``+T/2`` is mapped to ``-T/2``, so ``W_T(T/2) = -T/2`` and ``W_T(T) = 0``.
-        The image is ``[-T/2, T/2)``.
+        Uses :func:`math.remainder`, whose result lies in ``[-T/2, T/2]``. Only
+        the exact positive endpoint ``+T/2`` is mapped to ``-T/2``, so the image
+        is ``[-T/2, T/2)``. ``W_T(T/2) = -T/2`` and ``W_T(T) = 0``. A value just
+        below ``+T/2`` is left unchanged. A tolerance around that boundary would
+        flip the sign of a shortest step that is still shorter than half a period.
 
         Args:
             name: Parameter name.
@@ -283,8 +285,8 @@ class GateSpecification:
             )
         number = _finite_real(value, f"'{self.name}' parameter '{name}'")
         half = period / 2.0
-        wrapped = (number + half) % period - half
-        if math.isclose(wrapped, half, rel_tol=0.0, abs_tol=1e-9):
+        wrapped = math.remainder(number, period)
+        if wrapped == half:
             return -half
         return wrapped
 
