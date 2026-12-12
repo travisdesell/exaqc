@@ -557,3 +557,126 @@ def test_binary_crossover_rejects_a_non_angle_before_inserting_the_gate() -> Non
     with pytest.raises(ValueError, match="no angular period"):
         binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
     assert child.gates == []
+
+
+def _same_angle(
+    target: str, method_name: str, name: str, left: float, right: float
+) -> None:
+    """Asserts two stored angles are the same point on the parameter's period.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+        method_name: Gate method name.
+        name: Parameter name.
+        left: First stored angle.
+        right: Second stored angle.
+    """
+
+    displacement = _registry(target)[method_name].parameter_displacement(
+        name, left, right
+    )
+    assert displacement == pytest.approx(0.0, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("method_name", "origin", "other", "coefficient", "expected"),
+    [
+        ("rx", math.pi - 0.1, -math.pi + 0.1, -1.0, math.pi - 0.3),
+        ("rx", math.pi - 0.1, -math.pi + 0.1, -2.0, math.pi - 0.5),
+        ("crx", 2.0 * math.pi - 0.1, -2.0 * math.pi + 0.1, -1.0, 2.0 * math.pi - 0.3),
+        ("crx", 2.0 * math.pi - 0.1, -2.0 * math.pi + 0.1, -2.0, 2.0 * math.pi - 0.5),
+    ],
+)
+def test_negative_line_search_extrapolates_along_the_short_arc(
+    method_name: str, origin: float, other: float, coefficient: float, expected: float
+) -> None:
+    """A negative coefficient steps away from the second parent along the short arc.
+
+    The default draw of the coefficient is uniform on ``[-2, 0.5]``, so
+    extrapolation is the common case.
+
+    Args:
+        method_name: ``"rx"`` or ``"crx"``.
+        origin: Primary angle.
+        other: Secondary angle.
+        coefficient: Fixed line-search coefficient.
+        expected: Wrapped child angle.
+    """
+
+    parents = _share("qiskit", method_name, [[origin], [other]])
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=coefficient, c2=coefficient)
+    assert _child_angle(child, "theta") == pytest.approx(expected)
+
+
+def test_binary_controlled_rotation_crosses_the_four_pi_boundary() -> None:
+    """``CRX`` parents on opposite sides of ``±2π`` meet at ``-2π``, not at ``0``."""
+
+    parents = _share("qiskit", "crx", [[2.0 * math.pi - 0.1], [-2.0 * math.pi + 0.1]])
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+    assert _child_angle(child, "theta") == pytest.approx(-2.0 * math.pi)
+
+
+def test_n_ary_crossover_averages_several_secondary_parents() -> None:
+    """Three parents do not reduce to recombination with only the first secondary."""
+
+    parents = _share("qiskit", "rx", [[0.0], [0.4], [-0.2]])
+    child = _bare("qiskit", 10)
+    n_ary_crossover(child, parents, c1=0.5, c2=0.5)
+    assert _child_angle(child, "theta") == pytest.approx(0.05)
+
+
+def test_n_ary_crossover_on_pennylane_uses_several_parents() -> None:
+    """PennyLane n-ary crossover uses ``phi`` and the same anchored average."""
+
+    parents = _share(
+        "pennylane", "rx", [[math.pi - 0.1], [-math.pi + 0.1], [math.pi - 0.1]]
+    )
+    child = _bare("pennylane", 10)
+    n_ary_crossover(child, parents, c1=0.5, c2=0.5)
+    assert _child_angle(child, "phi") == pytest.approx(math.pi - 0.05)
+
+
+def test_shifting_the_primary_parent_by_a_full_period_is_the_same_child() -> None:
+    """A full-period change of the reference angle does not change the child."""
+
+    origin = math.pi - 0.1
+    other = -math.pi + 0.1
+    parents = _share("qiskit", "rx", [[origin], [other]])
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+
+    shifted = _share("qiskit", "rx", [[origin + 2.0 * math.pi], [other]])
+    shifted_child = _bare("qiskit", 11)
+    binary_crossover(shifted_child, shifted[0], shifted[1], c1=0.5, c2=0.5)
+    _same_angle(
+        "qiskit",
+        "rx",
+        "theta",
+        _child_angle(child, "theta"),
+        _child_angle(shifted_child, "theta"),
+    )
+
+
+def test_parameterless_gates_are_copied_without_recombination() -> None:
+    """A shared ``cx`` is inherited as structure, with no angle to wrap."""
+
+    parents = _share("qiskit", "cx", [[], []])
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
+    assert len(child.gates) == 1
+    assert child.gates[0].method_name == "cx"
+    assert child.gates[0].parameters == {}
+    assert child.gates[0].innovation_number == parents[0].gates[0].innovation_number
+
+
+def test_an_unmatched_gate_keeps_its_stored_angle() -> None:
+    """A gate present in only one parent is copied, including an angle past ``π``."""
+
+    parents = _share("qiskit", "rx", [[10.0]])
+    other = _bare("qiskit", 2)
+    child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], other, best_keep_rate=2.0, c1=0.0, c2=0.0)
+    assert len(child.gates) == 1
+    assert _child_angle(child, "theta") == pytest.approx(10.0)

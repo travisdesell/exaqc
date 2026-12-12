@@ -35,9 +35,12 @@ def _periodic_line_search(
 ) -> float:
     """Steps from ``origin`` along the mean shortest displacement, then wraps.
 
-    ``D_T`` is the signed shortest step on that parameter's period. The exact
-    half-period tie is the negative one, ``-T/2``. Averaging those steps is
-    anchored to ``origin``.
+    This is reference-anchored mean shortest-displacement recombination, not a
+    circular mean: a different ``origin`` for the same angles can produce a
+    different result. ``D_T`` is the signed shortest step on that parameter's
+    period. The exact half-period tie is the negative one, ``-T/2``. Float
+    values extremely close to that tie can fall on opposite sides of it, so
+    two equivalent stored representations need not produce the same child.
 
     Args:
         gate: The child gate, whose specification supplies the period.

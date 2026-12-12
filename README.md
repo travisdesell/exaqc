@@ -32,6 +32,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [Local run scripts](#local-run-scripts)
 - [EXAQC: the evolutionary search](#exaqc-the-evolutionary-search)
   - [How the search works](#how-the-search-works)
+  - [Gate parameter periods](#gate-parameter-periods)
   - [Search command-line arguments](#search-command-line-arguments)
   - [Circuit and genome arguments](#circuit-and-genome-arguments)
   - [Choosing search hyperparameters](#choosing-search-hyperparameters)
@@ -202,6 +203,35 @@ Mutation itself picks from a weighted set of operators: adding a gate,
 reordering a gate, swapping which qubits a gate acts on, enabling or disabling a
 gate, cloning, and perturbing some or all gate weights. Only gates that have
 been validated for the chosen backend are ever added.  Rates at which these operations are selected can currently be specified by modifying EXAQC's mutate method.
+
+### Gate parameter periods
+
+Each angle has its own period. A single-qubit rotation, a phase gate, and an
+Ising interaction repeat every `2π` up to a global phase. A controlled rotation
+repeats every `4π`: shifting it by `2π` multiplies by a `Z` on the control, so
+it is a different gate. Controlled-`U` mixes the two. Its polar angle `theta`
+has period `4π`, and `phi`, `lam`, and `gamma` have period `2π`. Coordinates
+that are not angles, such as a rotation vector or a Pauli string, are not
+sampled or wrapped.
+
+New angles are drawn from `[-T/2, T/2)`, and a Gaussian perturbation is folded
+back into that interval with the parameter's own period. The noise scale stays
+`π`. Training does not fold. Adam runs on the real line, and a saved genome
+keeps the float it stored. Reloading it does not rewrite that float onto
+another representative.
+
+Binary and n-ary crossover of a shared angle step from a reference parent along
+the mean shortest displacement on that period, then wrap. The reference is the
+fitter parent when it has the gate, and the first other parent when it does
+not. This is anchored to that reference. The same angles with a different
+reference can produce a different child. It is not a circular mean of the whole
+set. The line-search coefficient is drawn from `[-2, 0.5]` by default, so the
+step usually extrapolates past the reference rather than interpolating. When
+two angles are exactly half a period apart, the step is `-T/2`. Floats
+extremely close to that tie can fall on opposite sides of it, so two equivalent
+stored representations need not produce the same child. Exponential crossover
+copies the stored float and does not recombine it. Encoder and decoder weights
+are ordinary real numbers and are not treated as angles.
 
 A child is rejected and regenerated if its inputs cannot reach its outputs
 through enabled gates, so every evaluated circuit is functionally connected.
