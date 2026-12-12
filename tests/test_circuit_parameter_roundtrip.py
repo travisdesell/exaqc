@@ -20,6 +20,8 @@ for both the ``pennylane`` and ``qiskit`` targets.
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 import pytest
@@ -308,6 +310,64 @@ def test_multi_parameter_gate_preserves_within_gate_parameter_order(
     # dict ordering (and therefore get_parameters_as_list) must be preserved
     assert list(u_gate.parameters.keys()) == ["theta", "phi", u_third_parameter]
     assert genome.get_parameters_as_list() == [10.0, 20.0, 30.0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_set_state_dict_does_not_wrap_a_controlled_rotation(target: str) -> None:
+    """A ``CRX`` angle past ``π`` is written back as that float.
+
+    ``π + 0.5`` and ``-π + 0.01`` are different controlled rotations. Folding
+    either by ``2π`` would replace one with the other. Training stores the raw
+    value.
+
+    Args:
+        target: Either ``"pennylane"`` or ``"qiskit"``.
+    """
+
+    parameter_name = "theta" if target == "qiskit" else "phi"
+    past_pi = math.pi + 0.5
+    near_negative_pi = -math.pi + 0.01
+
+    genome = CircuitGenome(
+        genome_number=1,
+        target=target,
+        input_qubits=expand_registers({"q": 2}),
+    )
+    genome.hyperparameters = {
+        "learning_rate": 0.05,
+        "epochs": 1,
+        "quantum_input_mode": "u3",
+        "quantum_output_mode": "probs",
+    }
+    genome.add_gate(
+        depth=0.3,
+        method_name="crx",
+        qubits=[("q", 0), ("q", 1)],
+        parameters={parameter_name: 0.2},
+    )
+    genome.add_gate(
+        depth=0.7,
+        method_name="crx",
+        qubits=[("q", 0), ("q", 1)],
+        parameters={parameter_name: 0.4},
+    )
+
+    n_inputs = genome.n_quantum_inputs()
+    genome.encoder = IdentityEncoder(n_inputs=n_inputs, n_outputs=n_inputs)
+    genome.decoder = ClippedDecoder(n_inputs=genome.n_quantum_outputs(), n_outputs=2)
+    genome.initialize_model()
+
+    state_dict = state_dict_with_quantum_weights(genome, [past_pi, near_negative_pi])
+    genome.set_state_dict(state_dict)
+
+    stored = [float(gate.parameters[parameter_name]) for gate in genome.gates]
+    assert stored[0] == pytest.approx(past_pi, abs=1e-6)
+    assert abs(stored[0] - (-math.pi + 0.5)) > 1.0
+    assert stored[1] == pytest.approx(near_negative_pi, abs=1e-6)
+    assert abs(stored[1] - (math.pi + 0.01)) > 1.0
+    assert genome.get_parameters_as_list() == pytest.approx(
+        [past_pi, near_negative_pi], abs=1e-6
+    )
 
 
 @pytest.mark.parametrize("target", TARGETS)
