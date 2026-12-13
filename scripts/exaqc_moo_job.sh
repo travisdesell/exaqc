@@ -254,8 +254,8 @@ COMMAND=(
     --epochs "$EPOCHS"
     --improvement_cutoff "$IMPROVEMENT_CUTOFF"
     --batch_size "$BATCH_SIZE"
-    --mutation_strategy uniform 1 3
-    --parent_strategy uniform 5 5
+    --mutation_strategy uniform 1 5
+    --parent_strategy uniform 2 5
     -qim "$QIM"
     -qom "$QOM"
     --encoding "$ENCODING"
