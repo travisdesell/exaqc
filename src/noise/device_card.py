@@ -44,7 +44,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -178,6 +178,128 @@ def load_device_card(spec: str) -> dict[str, Any]:
         },
         "wired_pairs": None,
     }
+
+
+def _scaled_gate_entry(
+    entry: dict[str, Any], scale: float, depolarize: bool
+) -> dict[str, Any]:
+    """One gate's card entry with its error scaled and, optionally, depolarized.
+
+    Args:
+        entry: The gate's entry (``T_ns``, ``wires``, ``pauli_error``).
+        scale: Factor applied to every non-identity Pauli probability.
+        depolarize: Spread the (scaled) total error evenly over every
+            non-identity Pauli instead of keeping the card's mix.
+
+    Returns:
+        A new entry; the identity probability becomes one minus the error.
+
+    Raises:
+        ValueError: If the scaled error reaches 1.
+    """
+
+    identity = "I" * int(entry.get("wires", 1))
+    errors = {k: float(v) for k, v in entry["pauli_error"].items() if k != identity}
+    total = scale * sum(errors.values())
+    if total >= 1.0:
+        raise ValueError(
+            f"--noise_scale {scale:g} gives a gate an error of {total:.3f}; it must stay below 1."
+        )
+    if depolarize:
+        labels = ["".join(p) for p in product("IXYZ", repeat=len(identity))]
+        labels.remove(identity)
+        errors = {label: total / len(labels) for label in labels}
+    else:
+        errors = {k: scale * v for k, v in errors.items()}
+    return dict(entry, pauli_error={identity: 1.0 - total, **errors})
+
+
+def _scaled_idle_grid(
+    grid: dict[str, dict[str, float]], scale: float
+) -> dict[str, dict[str, float]]:
+    """An idle grid with each decay (distance from the identity) scaled.
+
+    Args:
+        grid: Duration in ns, as text -> Pauli transfer diagonal.
+        scale: Factor applied to each diagonal entry's ``1 - value``.
+
+    Returns:
+        The scaled grid, each entry clipped to 0..1.
+    """
+
+    return {
+        duration: {
+            k: min(1.0, max(0.0, 1.0 - scale * (1.0 - float(v))))
+            for k, v in diag.items()
+        }
+        for duration, diag in grid.items()
+    }
+
+
+def scale_device_card(
+    card: dict[str, Any], scale: float = 1.0, depolarize: bool = False
+) -> dict[str, Any]:
+    """A copy of a card with all of its error scaled, or its gates depolarized.
+
+    Used for noise-strength sweeps and noise-model ablations
+    (``--noise_scale`` / ``--noise_depolarize``) so they need no card files:
+    the card a run builds or loads is transformed in place of a hand-made one.
+    Every gate's non-identity Pauli probabilities, every idle decay, and for a
+    per-qubit card every start-up and readout error are multiplied by
+    ``scale``; durations are unchanged. ``depolarize`` keeps each gate's total
+    error but spreads it evenly over all its non-identity Paulis (a
+    depolarizing channel); it leaves idle, start-up and readout error alone
+    (turn idle noise off with ``--no-noise_idle``).
+
+    Args:
+        card: The card, in the form :func:`load_device_card` or
+            :func:`src.noise.calibration_card.card_from_chip` returns.
+        scale: Error scale; ``1`` keeps the card's own error.
+        depolarize: Make every gate's channel depolarizing.
+
+    Returns:
+        The transformed card. Unchanged settings return an equal copy; other
+        settings add ``noise_scale`` and ``depolarized`` to it and suffix its
+        ``name`` with ``_x<scale>`` and/or ``_depol``.
+
+    Raises:
+        ValueError: If ``scale`` is negative, or a scaled gate error reaches 1.
+    """
+
+    if scale < 0:
+        raise ValueError(f"--noise_scale must be non-negative, got {scale:g}.")
+    result = json.loads(json.dumps(card))
+    if scale == 1.0 and not depolarize:
+        return result
+    result["gates"] = {
+        gate: _scaled_gate_entry(entry, scale, depolarize)
+        for gate, entry in card["gates"].items()
+    }
+    result["idle"] = _scaled_idle_grid(card["idle"], scale)
+    per_slot = card.get("per_slot")
+    if per_slot is not None:
+        gates = per_slot["gates"]
+        result["per_slot"] = {
+            "gates": {
+                "h": [_scaled_gate_entry(e, scale, depolarize) for e in gates["h"]],
+                "x": [_scaled_gate_entry(e, scale, depolarize) for e in gates["x"]],
+                "cx": {
+                    pair: _scaled_gate_entry(e, scale, depolarize)
+                    for pair, e in gates["cx"].items()
+                },
+            },
+            "idle": [_scaled_idle_grid(grid, scale) for grid in per_slot["idle"]],
+            "init_error": [min(1.0, scale * float(p)) for p in per_slot["init_error"]],
+            "readout": [
+                [min(1.0, scale * float(p10)), min(1.0, scale * float(p01))]
+                for p10, p01 in per_slot["readout"]
+            ],
+        }
+    suffix = (f"_x{scale:g}" if scale != 1.0 else "") + ("_depol" if depolarize else "")
+    result["name"] = f"{card.get('name')}{suffix}"
+    result["noise_scale"] = float(scale)
+    result["depolarized"] = bool(depolarize)
+    return result
 
 
 def wired_slot_pairs(

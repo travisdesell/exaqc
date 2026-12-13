@@ -12,8 +12,8 @@
 # job name and log paths per run. One job is one run.
 #
 # Optional environment variables, normally set on the submitting command line
-# (described where they are read below): DEVICE_CARD, NOISE_IDLE,
-# NOISE_CALIBRATION, NOISE_QUBITS, OBJECTIVES, ALGORITHM, MAX_POPULATION_SIZE,
+# (described where they are read below): DEVICE_CARD, NOISE_IDLE, NOISE_SCALE,
+# NOISE_DEPOLARIZE, NOISE_CALIBRATION, NOISE_QUBITS, OBJECTIVES, ALGORITHM, MAX_POPULATION_SIZE,
 # NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
 # DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
 # TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, DRY_RUN, ARCHIVE_DIR and VENV.
@@ -53,6 +53,12 @@ DEVICE_CARD=${DEVICE_CARD:-transmon_detuned_lindblad_markov}
 
 #: Whether waiting wires get the card's idle channel (1) or not (0).
 NOISE_IDLE=${NOISE_IDLE:-1}
+
+#: Factor on all of the card's error (--noise_scale; 1 keeps it), and whether
+#: every gate's channel is made depolarizing with the same total error (1) or
+#: kept (0) (--noise_depolarize). For noise-strength sweeps and ablations.
+NOISE_SCALE=${NOISE_SCALE:-1}
+NOISE_DEPOLARIZE=${NOISE_DEPOLARIZE:-0}
 
 #: Optional chip wiring for the card: a stored IBM calibration (path or
 #: <chip>:<date>) and the physical qubits the wires sit on. Only the chip's
@@ -173,6 +179,22 @@ case "$NOISE_IDLE" in
         ;;
 esac
 
+case "$NOISE_DEPOLARIZE" in
+    1) DEPOLARIZE_ARGUMENT=--noise_depolarize ;;
+    0) DEPOLARIZE_ARGUMENT=--no-noise_depolarize ;;
+    *)
+        echo "error: NOISE_DEPOLARIZE must be 1 or 0, but found: $NOISE_DEPOLARIZE" >&2
+        exit 2
+        ;;
+esac
+
+case "$NOISE_SCALE" in
+    '' | *[!0-9.]* | *.*.*)
+        echo "error: NOISE_SCALE must be a non-negative number, but found: $NOISE_SCALE" >&2
+        exit 2
+        ;;
+esac
+
 # Objective specifications are names, digits, colons and minus signs; checking
 # the characters first also means the split below cannot glob.
 case "$OBJECTIVES" in
@@ -185,7 +207,8 @@ read -r -a OBJECTIVE_LIST <<<"$OBJECTIVES"
 
 NOISE_ARGUMENTS=()
 if [ "$DEVICE_CARD" != "none" ]; then
-    NOISE_ARGUMENTS+=(--noise_device_card "$DEVICE_CARD" "$IDLE_ARGUMENT")
+    NOISE_ARGUMENTS+=(--noise_device_card "$DEVICE_CARD" "$IDLE_ARGUMENT"
+        --noise_scale "$NOISE_SCALE" "$DEPOLARIZE_ARGUMENT")
     [ -z "$NOISE_CALIBRATION" ] || NOISE_ARGUMENTS+=(--noise_calibration "$NOISE_CALIBRATION")
     [ -z "$NOISE_QUBITS" ] || NOISE_ARGUMENTS+=(--noise_qubits "$NOISE_QUBITS")
 fi

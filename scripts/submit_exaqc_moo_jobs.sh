@@ -37,6 +37,10 @@
 #                    it from that chip's whole profile (each qubit's own
 #                    numbers, plus start-up and readout error). Part of the
 #                    run name
+#   NOISE_SCALE      factor on all of the card's error (default 1); any other
+#                    value adds _x<scale> to the run name (0.5 -> _x0p5)
+#   NOISE_DEPOLARIZE 1 makes every card gate depolarizing with the same total
+#                    error (default 0); adds _depol to the run name
 #   ALGORITHM        nsga2 (default) or nsga3. Part of the run name
 #   OBJECTIVES, NOISE_IDLE, NOISE_CALIBRATION, NOISE_QUBITS,
 #   MAX_POPULATION_SIZE, NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF,
@@ -76,7 +80,8 @@ usage: sh scripts/submit_exaqc_moo_jobs.sh <min_run> <max_run> <tag> <dataset>
   dataset   breast_cancer, iris, seeds, wine, mnist, fashion_mnist or cifar10
 
 environment variables (see the comments at the top of this script):
-  INPUT_QUBITS, OUTPUT_QUBITS, DEVICE_CARD, ALGORITHM, OBJECTIVES (quoted),
+  INPUT_QUBITS, OUTPUT_QUBITS, DEVICE_CARD, NOISE_SCALE, NOISE_DEPOLARIZE,
+  ALGORITHM, OBJECTIVES (quoted),
   NOISE_IDLE, NOISE_CALIBRATION, NOISE_QUBITS, MAX_POPULATION_SIZE,
   NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
   DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
@@ -176,6 +181,18 @@ case "$DEVICE_CARD" in
         esac
         ;;
     *) CARD_TAG=$DEVICE_CARD ;;
+esac
+# A scaled or depolarized card is a different noise model, so it names the run
+# too (x5, x0p5; depol), keeping each sweep point in its own archive.
+case "${NOISE_SCALE:-1}" in
+    1 | 1.0 | 1.00) ;;
+    '' | *[!0-9.]* | *.*.*) die "NOISE_SCALE must be a non-negative number, but found: $NOISE_SCALE" ;;
+    *) CARD_TAG=${CARD_TAG}_x$(printf '%s' "$NOISE_SCALE" | tr . p) ;;
+esac
+case "${NOISE_DEPOLARIZE:-0}" in
+    0) ;;
+    1) CARD_TAG=${CARD_TAG}_depol ;;
+    *) die "NOISE_DEPOLARIZE must be 1 or 0, but found: $NOISE_DEPOLARIZE" ;;
 esac
 is_tag "$CARD_TAG" ||
     die "DEVICE_CARD must be a card name or a path to a .json card, but found: $DEVICE_CARD"

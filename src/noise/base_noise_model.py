@@ -330,7 +330,10 @@ class BaseNoiseModel(ABC):
             ``--noise_t2``, ``--noise_gate_time_1q``, ``--noise_gate_time_2q``,
             ``--noise_excited_state_population``, ``--noise_after_encoding``,
             ``--noise_after_gates``, ``--noise_before_measurement``,
-            ``--noise_calibration`` and ``--noise_qubits``.
+            ``--noise_calibration``, ``--noise_qubits``, the chip-noise
+            ``--noise_transpile_level`` / ``--noise_transpile_seed``, and the
+            device-card ``--noise_device_card``, ``--noise_idle``,
+            ``--noise_scale`` and ``--noise_depolarize``.
         """
         group = parser.add_argument_group(
             "noise",
@@ -492,6 +495,27 @@ class BaseNoiseModel(ABC):
             default=True,
             help="Device-card noise: add the card's idle channel to wires while they wait.",
         )
+        group.add_argument(
+            "--noise_scale",
+            type=float,
+            default=1.0,
+            help=(
+                "Device-card noise: multiply all of the card's error by this factor (every "
+                "gate's Pauli error, every idle decay and, for 'calibration_full', every "
+                "start-up and readout error); durations are unchanged. 1 keeps the card's own "
+                "error. For noise-strength sweeps."
+            ),
+        )
+        group.add_argument(
+            "--noise_depolarize",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+            help=(
+                "Device-card noise: replace every gate's channel by a depolarizing one with "
+                "the same total error. Idle, start-up and readout error are kept (use "
+                "--no-noise_idle to drop idling)."
+            ),
+        )
 
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> Self:
@@ -532,6 +556,10 @@ class BaseNoiseModel(ABC):
                 ``--noise_device_card calibration`` (or ``calibration_full``) is
                 given without ``--noise_calibration`` (or its chosen qubits have no two-qubit
                 gate between them, :func:`src.noise.calibration_card.card_from_chip`).
+                Also if ``--noise_scale`` or ``--noise_depolarize`` is given
+                without ``--noise_device_card``, or the scale is negative or
+                pushes a gate's error to 1
+                (:func:`src.noise.device_card.scale_device_card`).
         """
         placement = {
             "noise_after_encoding": args.noise_after_encoding,
@@ -564,6 +592,13 @@ class BaseNoiseModel(ABC):
         noise_device_card = getattr(args, "noise_device_card", None)
         if noise_device_card is None and args.noise_type == "device_card":
             raise ValueError("--noise_type device_card needs --noise_device_card.")
+        if noise_device_card is None and (
+            getattr(args, "noise_scale", 1.0) != 1.0
+            or getattr(args, "noise_depolarize", False)
+        ):
+            raise ValueError(
+                "--noise_scale and --noise_depolarize change a device card; give --noise_device_card."
+            )
         if noise_device_card is not None:
             if args.noise_type not in ("none", "device_card"):
                 raise ValueError(
@@ -579,6 +614,7 @@ class BaseNoiseModel(ABC):
                 CALIBRATION_CARDS,
                 CALIBRATION_FULL_CARD,
                 load_device_card,
+                scale_device_card,
                 wired_slot_pairs,
             )
 
@@ -616,6 +652,11 @@ class BaseNoiseModel(ABC):
                     "calibration": str(path),
                     "qubits": list(physical_qubits),
                 }
+            card = scale_device_card(
+                card,
+                scale=float(getattr(args, "noise_scale", 1.0)),
+                depolarize=bool(getattr(args, "noise_depolarize", False)),
+            )
             hp = {"noise_type": "device_card", "noise_device_card": card}
             hp.update(placement)
             hp["noise_idle"] = getattr(args, "noise_idle", True)
