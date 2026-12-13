@@ -27,6 +27,8 @@ SUBMIT_SCRIPT = SCRIPTS / "submit_exaqc_moo_jobs.sh"
 _SETTINGS: tuple[str, ...] = (
     "DEVICE_CARD",
     "NOISE_IDLE",
+    "NOISE_SCALE",
+    "NOISE_DEPOLARIZE",
     "NOISE_CALIBRATION",
     "NOISE_QUBITS",
     "OBJECTIVES",
@@ -160,6 +162,10 @@ def test_noiseless_baseline_and_settings_reach_the_command() -> None:
     assert args.max_population_size == 12
     assert args.test_fraction == 0.0  # no test set unless TEST_FRACTION asks
 
+    assert (args.noise_scale, args.noise_depolarize) == (1.0, False)
+    scaled = _parsed(NOISE_SCALE="0.5", NOISE_DEPOLARIZE="1")
+    assert (scaled.noise_scale, scaled.noise_depolarize) == (0.5, True)
+
     split = _parsed(TEST_FRACTION="0.1")
     assert (split.test_fraction, split.validation_fraction) == (0.1, 0.1)
     assert split.test_samples is None  # the image test set is never asked for here
@@ -211,6 +217,8 @@ def test_image_jobs_get_a_cnn_sample_caps_and_the_official_test_set(
     [
         {"ALGORITHM": "nsga4"},
         {"NOISE_IDLE": "yes"},
+        {"NOISE_SCALE": "-2"},
+        {"NOISE_DEPOLARIZE": "yes"},
         {"EPOCHS": "-1"},
         {"OBJECTIVES": "loss;rm"},
         {"LEARNING_RATE": "fast"},
@@ -278,6 +286,24 @@ def test_submit_names_jobs_and_archives_by_card_and_algorithm() -> None:
     )
     assert (
         "exaqc_moo_ibm_iris_calibration_full_ibm_fez_2026-11-06_nsga2_1" in full.stdout
+    )
+
+    swept = subprocess.run(
+        ["sh", str(SUBMIT_SCRIPT), "1", "1", "sweep", "iris"],
+        capture_output=True,
+        text=True,
+        env=_environment(
+            DEVICE_CARD="calibration",
+            NOISE_CALIBRATION="ibm_fez:2026-11-06",
+            NOISE_QUBITS="0,1,2,3",
+            NOISE_SCALE="0.5",
+            NOISE_DEPOLARIZE="1",
+        ),
+        check=True,
+    )
+    assert (
+        "exaqc_moo_sweep_iris_calibration_ibm_fez_2026-11-06_x0p5_depol_nsga2_1"
+        in swept.stdout
     )
 
     no_chip = subprocess.run(

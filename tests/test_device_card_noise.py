@@ -450,6 +450,115 @@ def test_full_profile_p_fail_counts_each_qubit_start_up_and_readout() -> None:
     assert metrics["n_entanglers"] == 1.0
 
 
+def test_scaling_a_card_scales_every_error_source() -> None:
+    """--noise_scale multiplies gate, idle, start-up and readout error; durations stay."""
+
+    from src.noise.calibration_card import card_from_chip
+    from src.noise.device_card import (
+        gate_duration_ns,
+        gate_error_probability,
+        readout_error_probabilities,
+        scale_device_card,
+        start_up_error_probability,
+    )
+
+    card = card_from_chip(
+        _full_profile_per_qubit(), "ibm_test", None, per_qubit_detail=True
+    )
+    scaled = scale_device_card(card, scale=5.0)
+
+    assert scaled["name"] == f"{card['name']}_x5"
+    assert scaled["noise_scale"] == 5.0 and not scaled["depolarized"]
+    for gate, slots in (("h", [0]), ("x", [1]), ("cx", [0, 1]), ("cx", [1, 0])):
+        assert gate_error_probability(scaled, gate, slots) == pytest.approx(
+            5 * gate_error_probability(card, gate, slots)
+        )
+        assert gate_duration_ns(scaled, gate, slots) == gate_duration_ns(
+            card, gate, slots
+        )
+    assert idle_error_probability(scaled, 100.0, 0) == pytest.approx(
+        5 * idle_error_probability(card, 100.0, 0), rel=1e-3
+    )
+    assert start_up_error_probability(scaled, 1) == pytest.approx(
+        5 * start_up_error_probability(card, 1)
+    )
+    assert readout_error_probabilities(scaled, 1) == pytest.approx(
+        tuple(5 * p for p in readout_error_probabilities(card, 1))
+    )
+    # the original card is untouched, and scale 1 is a plain copy
+    assert scale_device_card(card) == card
+    assert "noise_scale" not in card
+
+    with pytest.raises(ValueError, match="non-negative"):
+        scale_device_card(card, scale=-1.0)
+    with pytest.raises(ValueError, match="must stay below 1"):
+        scale_device_card(card, scale=1e4)
+
+
+def test_depolarizing_a_card_keeps_each_gates_total_error() -> None:
+    """--noise_depolarize spreads each gate's error evenly and leaves the rest alone."""
+
+    from src.noise.calibration_card import card_from_chip
+    from src.noise.device_card import (
+        gate_error_probability,
+        readout_error_probabilities,
+        scale_device_card,
+    )
+
+    card = card_from_chip(
+        _full_profile_per_qubit(), "ibm_test", None, per_qubit_detail=True
+    )
+    flat = scale_device_card(card, depolarize=True)
+
+    assert flat["name"] == f"{card['name']}_depol"
+    for gate, slots in (("h", [0]), ("cx", [0, 1])):
+        assert gate_error_probability(flat, gate, slots) == pytest.approx(
+            gate_error_probability(card, gate, slots)
+        )
+    cx = flat["per_slot"]["gates"]["cx"]["0-1"]["pauli_error"]
+    errors = [p for label, p in cx.items() if label != "II"]
+    assert len(errors) == 15 and max(errors) == pytest.approx(min(errors))
+    assert flat["per_slot"]["idle"] == card["per_slot"]["idle"]
+    assert readout_error_probabilities(flat, 0) == readout_error_probabilities(card, 0)
+
+
+def test_scale_and_depolarize_flags_reach_the_card(tmp_path: Path) -> None:
+    """The flags transform the card a run builds, and need a card to act on.
+
+    Args:
+        tmp_path: Where the fake chip's calibration is saved.
+    """
+
+    fake_provider = pytest.importorskip("qiskit_ibm_runtime.fake_provider")
+    from src.noise.calibration.backends import (
+        fetch_raw_calibration,
+        save_raw_calibration,
+    )
+
+    raw = fetch_raw_calibration(fake_provider.FakeTorino())
+    calibration = str(save_raw_calibration(raw, tmp_path / "calibration"))
+    model = PennyLaneNoiseModel.from_args(
+        _parse(
+            [
+                "--noise_device_card",
+                "calibration",
+                "--noise_calibration",
+                calibration,
+                "--noise_qubits",
+                "0,1",
+                "--noise_scale",
+                "2",
+                "--noise_depolarize",
+            ]
+        )
+    )
+    assert model.device_card["name"].endswith("_x2_depol")
+    assert model.device_card["noise_scale"] == 2.0 and model.device_card["depolarized"]
+
+    with pytest.raises(ValueError, match="give --noise_device_card"):
+        PennyLaneNoiseModel.from_args(_parse(["--noise_scale", "2"]))
+
+
 def test_full_profile_card_runs_alike_on_both_targets(tmp_path: Path) -> None:
     """--noise_device_card calibration_full simulates the same noise on both targets.
 

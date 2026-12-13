@@ -930,6 +930,8 @@ slower, roughly the square of the noiseless cost.
 | `--noise_transpile_seed` | `7` | Chip noise: seed for the translator's random choices, for repeatable runs |
 | `--noise_device_card` | none | Device-card noise: a card name from [`device_cards/`](./device_cards) (`transmon_detuned_schrod`, `transmon_detuned_lindblad_markov`, `transmon_detuned_lindblad_nm`, `transmon_detuned_mixed`; the baselines `naive_closed`, `naive_depol`; and `transmon_schrod`, `transmon_lindblad_markov`, `transmon_lindblad_nm`, `transmon_mixed`, whose `cx` Dr. Vogt marks invalid, kept only as a counterexample) or a card file's path. Sets `--noise_type device_card` (any other type is refused). Every pair of wires counts as wired unless `--noise_calibration` and `--noise_qubits` are also given, which then supply only that chip's wiring. Without a simulated card, `calibration` builds one from that chip instead (needs `--noise_calibration` and `--noise_qubits`): its `sx`/`cz` errors and durations and T1/T2, as medians over the chosen qubits, as relaxation plus a depolarizing remainder (`h` and `x` cost one `sx`, `cx` is `cz` plus two `sx`) and an idle channel from T1/T2. `calibration_full` builds it from the chip's whole profile instead, averaging nothing: each chosen qubit's own `sx` error, duration, T1 and T2 (its gates and idle channel), each wired pair's own `cz` (a `cx` in each direction), and each qubit's start-up and readout error (both directions), which the simulation adds and `p_fail` counts. Every genome records the card |
 | `--noise_idle` | on | Device-card noise: give waiting wires the card's idle channel (`--no-noise_idle` to disable) |
+| `--noise_scale` | `1.0` | Device-card noise: multiply all of the card's error by this factor (every gate's Pauli error, every idle decay and, for `calibration_full`, every start-up and readout error); durations are unchanged. For noise-strength sweeps; the card's name gets `_x<scale>` |
+| `--noise_depolarize` | off | Device-card noise: replace every gate's channel by a depolarizing one with the same total error, keeping idle, start-up and readout error (combine with `--no-noise_idle` to drop idling). The card's name gets `_depol` |
 
 **Device-card noise.** A device card (Dr. Vogt's optimal-control work; see the
 `DrVogt/noise-model` branch's `arch_aware/README.md`) records, for each gate of
@@ -1052,6 +1054,8 @@ sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
 | `ALGORITHM` | `nsga2` | Population sub-command, `nsga2` or `nsga3`. Part of the run name |
 | `OBJECTIVES` | `loss:1 p_fail:1` (`loss:1 n_enabled_gates:1` without a card) | `--objectives`, as one quoted value |
 | `NOISE_IDLE` | `1` | `--noise_idle` (`1`) or `--no-noise_idle` (`0`) |
+| `NOISE_SCALE` | `1` | `--noise_scale`; any other value adds `_x<scale>` to the run name (`0.5` gives `_x0p5`) |
+| `NOISE_DEPOLARIZE` | `0` | `--noise_depolarize` (`1`) or `--no-noise_depolarize` (`0`); `1` adds `_depol` to the run name |
 | `NOISE_CALIBRATION` / `NOISE_QUBITS` | unset | Chip wiring for the card (`--noise_calibration` / `--noise_qubits`) |
 | `INPUT_QUBITS` / `OUTPUT_QUBITS` | the dataset's PPSN values (*images*: `4` / `4`) | `--input_qubits` / `--output_qubits` |
 | `QIM` / `QOM` / `ENCODING` / `DECODING` | `ry` / `probs` / `linear` (*images*: `cnn`) / `linear` | `-qim` / `-qom` / `--encoding` / `--decoding` |
