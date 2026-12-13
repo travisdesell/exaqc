@@ -166,7 +166,7 @@ def test_noiseless_baseline_and_settings_reach_the_command() -> None:
     assert split.learning_rate == build_parser().get_default("learning_rate")
 
 
-@pytest.mark.parametrize("dataset", ["mnist", "fashion_mnist"])
+@pytest.mark.parametrize("dataset", ["mnist", "fashion_mnist", "cifar10"])
 def test_image_jobs_get_a_cnn_sample_caps_and_the_official_test_set(
     dataset: str,
 ) -> None:
@@ -290,7 +290,7 @@ def test_submit_names_jobs_and_archives_by_card_and_algorithm() -> None:
     assert no_chip.returncode != 0
 
     bad = subprocess.run(
-        ["sh", str(SUBMIT_SCRIPT), "1", "1", "card", "cifar10"],
+        ["sh", str(SUBMIT_SCRIPT), "1", "1", "card", "cifar100"],
         capture_output=True,
         text=True,
         env=_environment(),

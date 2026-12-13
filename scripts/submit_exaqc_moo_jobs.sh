@@ -25,8 +25,8 @@
 #   INPUT_QUBITS / OUTPUT_QUBITS
 #                    the circuit's qubits; default to each dataset's 2026 PPSN
 #                    settings (breast_cancer 8/1, iris 4/2, seeds 6/2, wine 4/2),
-#                    and to 4/4 for mnist and fashion_mnist (which also get a
-#                    CNN encoder, sample caps and an official-test-set score;
+#                    and to 4/4 for mnist, fashion_mnist and cifar10 (which also
+#                    get a CNN encoder and an official-test-set score;
 #                    see the job script, and download the data into DATA_DIR
 #                    first, since jobs never download)
 #   DEVICE_CARD      card name from device_cards/ or a card path (default
@@ -73,7 +73,7 @@ usage: sh scripts/submit_exaqc_moo_jobs.sh <min_run> <max_run> <tag> <dataset>
   max_run   last run index to submit (inclusive); one job per index
   tag       keyword for this run type (letters, digits, - and _); it names the
             job and its archive directory
-  dataset   breast_cancer, iris, seeds, wine, mnist or fashion_mnist
+  dataset   breast_cancer, iris, seeds, wine, mnist, fashion_mnist or cifar10
 
 environment variables (see the comments at the top of this script):
   INPUT_QUBITS, OUTPUT_QUBITS, DEVICE_CARD, ALGORITHM, OBJECTIVES (quoted),
@@ -126,8 +126,8 @@ case "$DATASET" in
     seeds) DEFAULT_IN=6 DEFAULT_OUT=2 ;;
     wine) DEFAULT_IN=4 DEFAULT_OUT=2 ;;
     # the image datasets: a CNN encoder feeding 4 qubits, as in scripts/run_mnist.sh
-    mnist | fashion_mnist) DEFAULT_IN=4 DEFAULT_OUT=4 ;;
-    *) die "dataset must be one of: breast_cancer iris seeds wine mnist fashion_mnist, but found: $DATASET" ;;
+    mnist | fashion_mnist | cifar10) DEFAULT_IN=4 DEFAULT_OUT=4 ;;
+    *) die "dataset must be one of: breast_cancer iris seeds wine mnist fashion_mnist cifar10, but found: $DATASET" ;;
 esac
 INPUT_QUBITS=${INPUT_QUBITS:-$DEFAULT_IN}
 OUTPUT_QUBITS=${OUTPUT_QUBITS:-$DEFAULT_OUT}

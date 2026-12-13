@@ -29,10 +29,10 @@
 
 set -eu
 
-# The image datasets (mnist, fashion_mnist) take a CNN encoder and image-sized
-# defaults below; the UCI ones keep the 2026 PPSN settings.
+# The image datasets (mnist, fashion_mnist, cifar10) take a CNN encoder and
+# image-sized defaults below; the UCI ones keep the 2026 PPSN settings.
 case "${1:-}" in
-    mnist | fashion_mnist) IS_IMAGE=1 ;;
+    mnist | fashion_mnist | cifar10) IS_IMAGE=1 ;;
     *) IS_IMAGE=0 ;;
 esac
 
