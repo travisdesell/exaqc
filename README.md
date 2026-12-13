@@ -1030,7 +1030,7 @@ submits one Slurm job per run of [`scripts/exaqc_moo_job.sh`](./scripts/exaqc_mo
 (written for RIT's tigris partition: one 144-rank node, `spack load openmpi`,
 `python3.12`), each a noise-aware search on a UCI dataset with the 2026 PPSN
 qubit counts (`breast_cancer` 8/1, `iris` 4/2, `seeds` 6/2, `wine` 4/2), or on
-`mnist` / `fashion_mnist` with 4/4 qubits behind a CNN encoder. The image runs
+`mnist` / `fashion_mnist` / `cifar10` with 4/4 qubits behind a CNN encoder. The image runs
 change several defaults (marked *images* below), score every genome on the
 official test split, and never download (every rank would race to), so fetch
 the dataset into `DATA_DIR` once on the login node first, e.g.
