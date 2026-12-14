@@ -1495,7 +1495,14 @@ class ReinforcementLearningTrainer(ABC):
                     f"({genome.metadata['eval_policy']})"
                 )
 
-                if evaluation["return_mean"] > best_return:
+                # A nonfinite weight can still yield a finite return (for
+                # example argmax over NaN logits). Do not keep that state:
+                # later mutation and crossover reject nonfinite angles.
+                parameters_are_finite = all(
+                    bool(torch.isfinite(parameter).all())
+                    for parameter in trainable_parameters
+                )
+                if evaluation["return_mean"] > best_return and parameters_are_finite:
                     best_return = evaluation["return_mean"]
                     best_evaluation = evaluation
                     best_state = genome.clone_state_dict()

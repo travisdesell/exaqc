@@ -316,9 +316,9 @@ def test_multi_parameter_gate_preserves_within_gate_parameter_order(
 def test_set_state_dict_does_not_wrap_a_controlled_rotation(target: str) -> None:
     """A ``CRX`` angle past ``π`` is written back as that float.
 
-    ``π + 0.5`` and ``-π + 0.01`` are different controlled rotations. Folding
-    either by ``2π`` would replace one with the other. Training stores the raw
-    value.
+    Subtracting ``2π`` from ``π + 0.5`` yields ``-π + 0.5``. Adding ``2π`` to
+    ``-π + 0.01`` yields ``π + 0.01``. Neither rewritten value may be stored.
+    Training stores the raw value.
 
     Args:
         target: Either ``"pennylane"`` or ``"qiskit"``.

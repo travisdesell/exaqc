@@ -132,7 +132,7 @@ class GateSpecification:
         cnot_count: int = 0,
         rot_count: int = 0,
         parameter_periods: dict[str, float | None] | None = None,
-    ):
+    ) -> None:
         """
         Initializes a gate specification object which tracks the qiskit method name, formal name,
         input/control/target qubits, parameter names and if we need to further validate it before being used.
@@ -154,8 +154,9 @@ class GateSpecification:
                 of parameters the gate itself accepts -- e.g. ``crx`` takes one parameter but decomposes into
                 two rotations.
             parameter_periods: period of each entry in ``parameters``, in radians. A positive finite
-                number is an angular period. ``None`` means the coordinate is not an angle and must not
-                be sampled or wrapped. Keys must match ``parameters`` exactly. There is no default period:
+                number is an angular period. ``None`` means this coordinate is not wrapped as an
+                independent angle, so it must not be sampled or wrapped. Keys must match
+                ``parameters`` exactly. There is no default period:
                 a parameterized gate that omits this map is an error. A gate with no parameters takes
                 ``None`` or an empty map.
 

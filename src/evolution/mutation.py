@@ -522,8 +522,8 @@ def mutate_some_weights(
         one parameter was replaced.
 
     Raises:
-        ValueError: If a selected parameter has no angular period. No selected
-            parameter is replaced when this happens.
+        ValueError: If a selected parameter name is unknown or has no angular
+            period. Those checks run before any selected parameter is replaced.
     """
 
     gate_parameter_pairs = []
@@ -572,9 +572,12 @@ def mutate_all_weights(
         one parameter was perturbed.
 
     Raises:
-        ValueError: If a parameter has no angular period. No parameter is
-            changed when this happens, including a string that cannot be added
-            to the noise.
+        ValueError: If a parameter name is unknown, the parameter has no angular
+            period, or the stored angle or the perturbed angle is nonfinite.
+            A missing period or unknown name is rejected before any write. A
+            nonfinite value fails inside the update loop, so an earlier
+            parameter in that loop may already have been wrapped. The update
+            is not atomic.
     """
 
     pairs = [

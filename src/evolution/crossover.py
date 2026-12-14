@@ -223,7 +223,8 @@ def binary_crossover(
 
     Args:
         child: An empty genome that receives the recombined gates.
-        p1: The more fit parent.
+        p1: The primary parent. The caller decides which parent is primary;
+            that is not required to be the fitter one.
         p2: The other parent.
         best_keep_rate: How often a gate only in ``p1`` is kept.
         other_keep_rate: How often a gate only in ``p2`` is kept.
@@ -234,7 +235,11 @@ def binary_crossover(
         ``child``, with gates and classical stages filled in.
 
     Raises:
-        ValueError: If a recombined parameter has no angular period.
+        ValueError: If a recombined parameter name is unknown, has no angular
+            period, or an angle or the resulting displacement is nonfinite.
+            A missing period is rejected before that gate's angles are written.
+            A nonfinite angle fails while that gate is being recombined, and
+            gates already inserted into ``child`` are not rolled back.
     """
 
     logger.debug("binary crossover with parents:")
@@ -351,7 +356,11 @@ def n_ary_crossover(
         ``child``, with gates and classical stages filled in.
 
     Raises:
-        ValueError: If a recombined parameter has no angular period.
+        ValueError: If a recombined parameter name is unknown, has no angular
+            period, or an angle or the resulting displacement is nonfinite.
+            A missing period is rejected before that gate's angles are written.
+            A nonfinite angle fails while that gate is being recombined, and
+            gates already inserted into ``child`` are not rolled back.
     """
 
     logger.debug("doing n-ary crossover")

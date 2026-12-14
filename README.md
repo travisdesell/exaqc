@@ -220,13 +220,19 @@ back into that interval with the parameter's own period. The noise scale stays
 keeps the float it stored. Reloading it does not rewrite that float onto
 another representative.
 
-Binary and n-ary crossover of a shared angle step from a reference parent along
-the mean shortest displacement on that period, then wrap. The reference is the
-fitter parent when it has the gate, and the first other parent when it does
-not. This is anchored to that reference. The same angles with a different
-reference can produce a different child. It is not a circular mean of the whole
-set. The line-search coefficient is drawn from `[-2, 0.5]` by default, so the
-step usually extrapolates past the reference rather than interpolating. When
+Binary and n-ary crossover recombine shared quantum parameters using the mean
+signed shortest angular displacement from the designated primary parent. The
+primary parent is determined by the population strategy, so it is not
+necessarily the fitter parent. An island run with `--primary_parent island`
+can designate a parent from the target island even when another selected
+parent has a better fitness. When a gate is absent from the primary parent but
+occurs in multiple secondary parents, the first contributing secondary parent
+is used as the reference, and the line-search coefficient is fixed to one.
+Shared gates that the primary parent does have still use the random
+coefficient drawn from `[-2, 0.5]` by default, so that step usually
+extrapolates past the reference rather than interpolating. This average is
+anchored to the reference. The same angles with a different reference can
+produce a different child. It is not a circular mean of the whole set. When
 two angles are exactly half a period apart, the step is `-T/2`. Floats
 extremely close to that tie can fall on opposite sides of it, so two equivalent
 stored representations need not produce the same child. Exponential crossover

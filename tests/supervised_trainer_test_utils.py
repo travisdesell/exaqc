@@ -160,12 +160,13 @@ def _gate_specs(
             )
         )
         if include_parametric:
+            # RY is "theta" on qiskit and "phi" on pennylane.
             specs.append(
                 dict(
                     depth=0.6,
                     method_name="ry",
                     qubits=[("q", 1)],
-                    parameters={"theta": 0.1},
+                    parameters={"theta" if target == "qiskit" else "phi": 0.1},
                 )
             )
         return specs
@@ -201,12 +202,13 @@ def _gate_specs(
             )
         )
         if include_parametric:
+            # RY is "theta" on qiskit and "phi" on pennylane.
             specs.append(
                 dict(
                     depth=0.35,
                     method_name="ry",
                     qubits=[("q", 1)],
-                    parameters={"theta": 0.1},
+                    parameters={"theta" if target == "qiskit" else "phi": 0.1},
                 )
             )
         specs.append(
