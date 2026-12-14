@@ -165,7 +165,8 @@ def _gate_specs(
                     depth=0.6,
                     method_name="ry",
                     qubits=[("q", 1)],
-                    parameters={"theta": 0.1},
+                    # the ry gate is "theta" in qiskit but "phi" in pennylane
+                    parameters={"theta" if target == "qiskit" else "phi": 0.1},
                 )
             )
         return specs
@@ -206,7 +207,8 @@ def _gate_specs(
                     depth=0.35,
                     method_name="ry",
                     qubits=[("q", 1)],
-                    parameters={"theta": 0.1},
+                    # the ry gate is "theta" in qiskit but "phi" in pennylane
+                    parameters={"theta" if target == "qiskit" else "phi": 0.1},
                 )
             )
         specs.append(

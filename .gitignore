@@ -1,4 +1,5 @@
 # Byte-compiled / optimized / DLL files
+.DS_Store
 __pycache__/
 *.py[codz]
 *$py.class
@@ -217,3 +218,6 @@ data/
 
 notes/
 
+# Credentials / secrets -- never commit these
+*qiskit-credentials*
+*.credentials
