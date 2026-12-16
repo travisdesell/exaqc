@@ -216,4 +216,7 @@ logs/
 data/
 
 notes/
+.DS_Store
+exaqc_runs/
+
 
