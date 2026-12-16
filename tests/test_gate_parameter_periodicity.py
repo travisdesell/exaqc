@@ -9,6 +9,7 @@ is not the gate.
 from __future__ import annotations
 
 import math
+import random
 
 import numpy as np
 import pennylane as qml
@@ -164,6 +165,119 @@ def test_displacement_is_the_signed_short_step() -> None:
     assert spec.parameter_displacement(
         "theta", math.pi - 0.1, -math.pi + 0.1
     ) == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    ("origin", "other", "expected"),
+    [
+        pytest.param(0.0, 1.5 * math.pi, 1.5 * math.pi, id="inside-half-period"),
+        pytest.param(0.0, -1.5 * math.pi, -1.5 * math.pi, id="inside-negative"),
+        pytest.param(0.0, 2.5 * math.pi, -1.5 * math.pi, id="past-half-period"),
+        pytest.param(0.0, _TWO_PI + 0.3, -_TWO_PI + 0.3, id="two-pi-is-not-zero"),
+        pytest.param(1.0, 1.0 + _TWO_PI - 0.3, _TWO_PI - 0.3, id="offset-origin"),
+        pytest.param(6.0 * math.pi + 0.2, 0.0, _TWO_PI - 0.2, id="raw-origin"),
+        pytest.param(0.0, _TWO_PI, -_TWO_PI, id="exact-half-period-tie"),
+    ],
+)
+def test_four_pi_displacement_is_the_signed_short_step(
+    origin: float, other: float, expected: float
+) -> None:
+    """A ``4π`` displacement differs from a ``2π`` one wherever the two can disagree.
+
+    Every case is chosen so that wrapping the difference at ``2π`` instead of
+    ``4π`` gives a different answer: for example ``D(0, 1.5π)`` is ``+1.5π`` on a
+    ``4π`` period but ``-0.5π`` on a ``2π`` one, and ``D(0, 2π)`` is the
+    half-period tie ``-2π`` rather than ``0``. The ``raw-origin`` case starts
+    outside the fundamental domain, as an unwrapped trained value can.
+
+    Args:
+        origin: Reference angle.
+        other: Angle to reach.
+        expected: Signed shortest step on a ``4π`` period.
+    """
+
+    two_pi_answer = _rotation(_TWO_PI).parameter_displacement("theta", origin, other)
+    assert not math.isclose(two_pi_answer, expected, abs_tol=1e-6)
+    displacement = _rotation(_FOUR_PI).parameter_displacement("theta", origin, other)
+    assert displacement == pytest.approx(expected, abs=1e-9)
+
+
+def _displacement_cases() -> list[pytest.ParameterSet]:
+    """Returns the specifications the displacement properties are checked on.
+
+    Returns:
+        Pytest parameters ``(spec, name)``: hand-built ``2π`` and ``4π``
+        rotations, and the registered controlled rotations of both backends, so
+        a registry entry that loses its ``4π`` period is caught here too.
+    """
+
+    return [
+        pytest.param(_rotation(_TWO_PI), "theta", id="two-pi"),
+        pytest.param(_rotation(_FOUR_PI), "theta", id="four-pi"),
+        pytest.param(qiskit_gate_specifications["crx"], "theta", id="qiskit-crx"),
+        pytest.param(pennylane_gate_specifications["crx"], "phi", id="pennylane-crx"),
+    ]
+
+
+@pytest.mark.parametrize(("spec", "name"), _displacement_cases())
+def test_displacement_is_the_shortest_congruent_step(
+    spec: GateSpecification, name: str
+) -> None:
+    """Random pairs give a step in ``[-T/2, T/2)`` that reaches the other angle.
+
+    Angles are drawn up to ten periods from zero, because trained values are
+    never wrapped. A value in ``[-T/2, T/2)`` that is congruent to
+    ``other - origin`` modulo ``T`` is the shortest such step. Away from the
+    half-period tie, swapping the angles negates the step.
+
+    Args:
+        spec: Specification whose period is used.
+        name: Parameter name on ``spec``.
+    """
+
+    period = spec.get_parameter_period(name)
+    assert period is not None
+    half = period / 2.0
+    rng = random.Random(1029)
+    for _ in range(2000):
+        origin = rng.uniform(-10.0 * period, 10.0 * period)
+        other = rng.uniform(-10.0 * period, 10.0 * period)
+        displacement = spec.parameter_displacement(name, origin, other)
+        assert -half <= displacement < half
+        turns = (origin + displacement - other) / period
+        assert turns == pytest.approx(round(turns), abs=1e-9)
+        if abs(abs(displacement) - half) > 1e-9:
+            reverse = spec.parameter_displacement(name, other, origin)
+            assert reverse == pytest.approx(-displacement, abs=1e-9)
+
+
+def test_registered_controlled_rotations_use_a_four_pi_displacement() -> None:
+    """The registry's controlled rotations measure distance on ``4π``, not ``2π``.
+
+    ``D(0, 1.5π)`` is ``+1.5π`` on ``4π`` and ``-0.5π`` on ``2π``. Uncontrolled
+    rotations keep the ``2π`` answer.
+    """
+
+    other = 1.5 * math.pi
+    for registry, name in (
+        (qiskit_gate_specifications, "theta"),
+        (pennylane_gate_specifications, "phi"),
+    ):
+        for method_name in ("crx", "cry", "crz"):
+            displacement = registry[method_name].parameter_displacement(
+                name, 0.0, other
+            )
+            assert displacement == pytest.approx(1.5 * math.pi)
+        rx_name = registry["rx"].parameters[0]
+        assert registry["rx"].parameter_displacement(
+            rx_name, 0.0, other
+        ) == pytest.approx(-0.5 * math.pi)
+    cu = qiskit_gate_specifications["cu"]
+    assert cu.parameter_displacement("theta", 0.0, other) == pytest.approx(other)
+    for name in ("phi", "lam", "gamma"):
+        assert cu.parameter_displacement(name, 0.0, other) == pytest.approx(
+            -0.5 * math.pi
+        )
 
 
 def test_values_just_inside_the_boundary_are_not_snapped() -> None:

@@ -384,23 +384,26 @@ def _child_angle(child: CircuitGenome, name: str) -> float:
 
 
 def test_binary_crossover_uses_the_short_arc() -> None:
-    """Parents near opposite sides of ``±π`` meet at ``-π``, not at ``0``.
+    """Parents near opposite sides of ``±π`` step across ``π``, not through ``0``.
 
     ``c1=c2`` fixes the line-search coefficient without patching
-    ``random.uniform``, which this function also uses for keep rates.
-    Shifting a parent by ``2π`` does not change the child.
+    ``random.uniform``, which this function also uses for keep rates. A
+    quarter step along the ``0.2`` short arc lands at ``π - 0.05``, clear of
+    the ``±π`` wrap point, so float rounding cannot flip its sign. The long
+    arc would land near ``π/2``. Shifting a parent by ``2π`` does not change
+    the child.
     """
 
     origin = math.pi - 0.1
     other = -math.pi + 0.1
     parents = _share("qiskit", "rx", [[origin], [other]])
     child = _bare("qiskit", 10)
-    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
-    assert _child_angle(child, "theta") == pytest.approx(-math.pi)
+    binary_crossover(child, parents[0], parents[1], c1=0.25, c2=0.25)
+    assert _child_angle(child, "theta") == pytest.approx(math.pi - 0.05)
 
     shifted = _share("qiskit", "rx", [[origin], [other + 2.0 * math.pi]])
     shifted_child = _bare("qiskit", 11)
-    binary_crossover(shifted_child, shifted[0], shifted[1], c1=0.5, c2=0.5)
+    binary_crossover(shifted_child, shifted[0], shifted[1], c1=0.25, c2=0.25)
     assert _child_angle(shifted_child, "theta") == pytest.approx(
         _child_angle(child, "theta"), abs=1e-8
     )
@@ -412,8 +415,8 @@ def test_binary_crossover_on_pennylane_uses_the_short_arc() -> None:
 
     parents = _share("pennylane", "rx", [[math.pi - 0.1], [-math.pi + 0.1]])
     child = _bare("pennylane", 10)
-    binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
-    assert _child_angle(child, "phi") == pytest.approx(-math.pi)
+    binary_crossover(child, parents[0], parents[1], c1=0.25, c2=0.25)
+    assert _child_angle(child, "phi") == pytest.approx(math.pi - 0.05)
 
 
 def test_zero_line_search_wraps_the_primary_angle() -> None:
@@ -439,25 +442,24 @@ def test_antipodal_binary_crossover_is_deterministic() -> None:
 
 
 def test_n_ary_matched_crossover_is_invariant_to_full_periods() -> None:
-    """A full-period shift of a secondary parent does not change the child."""
+    """A full-period shift of a secondary parent does not change the child.
+
+    The quarter step lands at ``π - 0.05``, clear of the ``±π`` wrap point.
+    """
 
     origin = math.pi - 0.1
     other = -math.pi + 0.1
     parents = _share("qiskit", "rx", [[origin], [other]])
     child = _bare("qiskit", 10)
-    n_ary_crossover(child, parents, c1=0.5, c2=0.5)
-    assert _child_angle(child, "theta") == pytest.approx(-math.pi)
+    n_ary_crossover(child, parents, c1=0.25, c2=0.25)
+    assert _child_angle(child, "theta") == pytest.approx(math.pi - 0.05)
 
     shifted = _share("qiskit", "rx", [[origin], [other + 4.0 * math.pi]])
     shifted_child = _bare("qiskit", 11)
-    n_ary_crossover(shifted_child, shifted, c1=0.5, c2=0.5)
-    # A float that lands an ulp inside +π stays +π. That is the same angle as
-    # -π, which is where the exact half-period tie is stored.
-    assert qiskit_gate_specifications["rx"].parameter_displacement(
-        "theta",
-        _child_angle(child, "theta"),
-        _child_angle(shifted_child, "theta"),
-    ) == pytest.approx(0.0, abs=1e-8)
+    n_ary_crossover(shifted_child, shifted, c1=0.25, c2=0.25)
+    assert _child_angle(shifted_child, "theta") == pytest.approx(
+        math.pi - 0.05, abs=1e-8
+    )
 
     crx = _share("qiskit", "crx", [[0.5], [0.5 + 4.0 * math.pi]])
     crx_child = _bare("qiskit", 12)
@@ -474,16 +476,18 @@ def test_n_ary_secondary_only_crossover_is_invariant_to_full_periods() -> None:
     """Gates absent from the primary parent still recombine on the short arc.
 
     ``other_keep_rate`` is above 1 so the keep-rate draw cannot drop the gate.
-    The reference angle is the first secondary parent.
+    The reference angle is the first secondary parent. The secondaries are
+    ``0.4`` apart across ``±π``, so their mean is ``π + 0.1``, stored as
+    ``-π + 0.1``: clear of the wrap point. A plain average would give ``0.1``.
     """
 
     origin = math.pi - 0.1
-    other = -math.pi + 0.1
+    other = -math.pi + 0.3
     secondaries = _share("qiskit", "rx", [[origin], [other]])
     primary = _bare("qiskit", 20)
     child = _bare("qiskit", 21)
     n_ary_crossover(child, [primary, *secondaries], other_keep_rate=2.0, c1=0.5, c2=0.5)
-    assert _child_angle(child, "theta") == pytest.approx(-math.pi)
+    assert _child_angle(child, "theta") == pytest.approx(-math.pi + 0.1)
 
     shifted = _share("qiskit", "rx", [[origin + 2.0 * math.pi], [other]])
     shifted_child = _bare("qiskit", 22)
@@ -494,7 +498,9 @@ def test_n_ary_secondary_only_crossover_is_invariant_to_full_periods() -> None:
         c1=0.5,
         c2=0.5,
     )
-    assert _child_angle(shifted_child, "theta") == pytest.approx(-math.pi, abs=1e-8)
+    assert _child_angle(shifted_child, "theta") == pytest.approx(
+        -math.pi + 0.1, abs=1e-8
+    )
 
     crx = _share("qiskit", "crx", [[0.5], [1.5]])
     crx_child = _bare("qiskit", 24)
@@ -516,22 +522,24 @@ def test_n_ary_secondary_only_crossover_is_invariant_to_full_periods() -> None:
 
 
 def test_n_ary_controlled_u_uses_each_parameter_period() -> None:
-    """A ``2π`` shift is half a period for ``theta`` and a full period for ``phi``.
+    """The same ``2.5π`` gap is a different short step on ``theta`` and ``phi``.
 
-    Half a period takes the negative step, so ``theta`` moves to ``0.3 - π``.
-    ``phi`` is unchanged.
+    ``theta`` has period ``4π``, so its short step is ``-1.5π`` and a half step
+    moves it to ``0.3 - 0.75π``. ``phi`` has period ``2π``, so its short step
+    is ``+0.5π`` and it moves to ``0.4 + 0.25π``. Neither lands on a
+    half-period tie, so the result does not depend on float rounding.
     """
 
-    two_pi = 2.0 * math.pi
+    gap = 2.5 * math.pi
     parents = _share(
         "qiskit",
         "cu",
-        [[0.3, 0.4, 0.0, 0.0], [0.3 + two_pi, 0.4 + two_pi, 0.0, 0.0]],
+        [[0.3, 0.4, 0.0, 0.0], [0.3 + gap, 0.4 + gap, 0.0, 0.0]],
     )
     child = _bare("qiskit", 10)
     n_ary_crossover(child, parents, c1=0.5, c2=0.5)
-    assert _child_angle(child, "theta") == pytest.approx(0.3 - math.pi)
-    assert child.gates[0].parameters["phi"] == pytest.approx(0.4)
+    assert _child_angle(child, "theta") == pytest.approx(0.3 - 0.75 * math.pi)
+    assert _child_angle(child, "phi") == pytest.approx(0.4 + 0.25 * math.pi)
 
 
 def test_exponential_crossover_copies_angles_unchanged() -> None:
@@ -610,12 +618,78 @@ def test_negative_line_search_extrapolates_along_the_short_arc(
 
 
 def test_binary_controlled_rotation_crosses_the_four_pi_boundary() -> None:
-    """``CRX`` parents on opposite sides of ``±2π`` meet at ``-2π``, not at ``0``."""
+    """``CRX`` parents on opposite sides of ``±2π`` step across ``2π``, not through ``0``.
+
+    A quarter step lands at ``2π - 0.05``, clear of the ``±2π`` wrap point.
+    The long arc would land near ``π``.
+    """
 
     parents = _share("qiskit", "crx", [[2.0 * math.pi - 0.1], [-2.0 * math.pi + 0.1]])
     child = _bare("qiskit", 10)
+    binary_crossover(child, parents[0], parents[1], c1=0.25, c2=0.25)
+    assert _child_angle(child, "theta") == pytest.approx(2.0 * math.pi - 0.05)
+
+
+# Parent angles ``1.5π`` apart: on a ``4π`` period the short step is ``+1.5π``,
+# while a ``2π`` wrap would take ``-0.5π``. Unlike shifts by whole multiples of
+# ``2π``, this separates the two periods, so a controlled rotation recombined on
+# the wrong period gives a different child.
+_CRX_ANGLE = {"qiskit": "theta", "pennylane": "phi"}
+
+
+@pytest.mark.parametrize("target", ["qiskit", "pennylane"])
+def test_binary_controlled_rotation_steps_on_the_four_pi_period(target: str) -> None:
+    """A ``1.5π`` gap is a forward step on ``4π``; a ``2π`` wrap would go backward.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+    """
+
+    parents = _share(target, "crx", [[0.1], [0.1 + 1.5 * math.pi]])
+    child = _bare(target, 10)
     binary_crossover(child, parents[0], parents[1], c1=0.5, c2=0.5)
-    assert _child_angle(child, "theta") == pytest.approx(-2.0 * math.pi)
+    assert _child_angle(child, _CRX_ANGLE[target]) == pytest.approx(
+        0.1 + 0.75 * math.pi
+    )
+
+
+@pytest.mark.parametrize("target", ["qiskit", "pennylane"])
+def test_n_ary_controlled_rotation_steps_on_the_four_pi_period(target: str) -> None:
+    """The mean of the shortest ``4π`` steps is ``+1.5π``, not the ``2π`` ``-0.5π``.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+    """
+
+    parents = _share(target, "crx", [[0.0], [1.4 * math.pi], [1.6 * math.pi]])
+    child = _bare(target, 10)
+    n_ary_crossover(child, parents, c1=0.5, c2=0.5)
+    assert _child_angle(child, _CRX_ANGLE[target]) == pytest.approx(0.75 * math.pi)
+
+
+@pytest.mark.parametrize("target", ["qiskit", "pennylane"])
+def test_n_ary_secondary_only_controlled_rotation_averages_on_four_pi(
+    target: str,
+) -> None:
+    """A gate only in secondary parents averages ``0`` and ``1.5π`` to ``0.75π``.
+
+    A ``2π`` wrap would average the steps ``0`` and ``-0.5π`` to ``-0.25π``.
+    ``other_keep_rate`` is above 1 so the gate is always kept.
+
+    Args:
+        target: ``"qiskit"`` or ``"pennylane"``.
+    """
+
+    secondaries = _share(target, "crx", [[0.0], [1.5 * math.pi]])
+    child = _bare(target, 10)
+    n_ary_crossover(
+        child,
+        [_bare(target, 11), *secondaries],
+        other_keep_rate=2.0,
+        c1=0.5,
+        c2=0.5,
+    )
+    assert _child_angle(child, _CRX_ANGLE[target]) == pytest.approx(0.75 * math.pi)
 
 
 def test_n_ary_crossover_averages_several_secondary_parents() -> None:
