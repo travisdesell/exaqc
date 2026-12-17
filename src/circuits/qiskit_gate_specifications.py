@@ -1,4 +1,11 @@
+import math
+
 from src.circuits.gate_specifications import GateSpecification, GateSpecifications
+
+#: Measurement period of an angle whose shift by one turn is a global phase or exact.
+_TWO_PI = 2.0 * math.pi
+#: Measurement period of a controlled rotation, whose shift by one turn is a relative phase.
+_FOUR_PI = 4.0 * math.pi
 
 qiskit_gate_specifications = GateSpecifications(target="qiskit")
 qiskit_gate_specifications["ccx"] = GateSpecification(
@@ -20,6 +27,7 @@ qiskit_gate_specifications["cp"] = GateSpecification(
     rot_count=3,
     name="Controlled Phase",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["control_qubit", "target_qubit"],
 )
 
@@ -28,6 +36,7 @@ qiskit_gate_specifications["crx"] = GateSpecification(
     rot_count=2,
     name="Controlled RX",
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     qubits=["control_qubit", "target_qubit"],
 )
 
@@ -36,6 +45,7 @@ qiskit_gate_specifications["cry"] = GateSpecification(
     rot_count=2,
     name="Controlled RY",
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     qubits=["control_qubit", "target_qubit"],
 )
 
@@ -44,6 +54,7 @@ qiskit_gate_specifications["crz"] = GateSpecification(
     rot_count=2,
     name="Controlled RZ",
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     qubits=["control_qubit", "target_qubit"],
 )
 
@@ -76,6 +87,12 @@ qiskit_gate_specifications["cu"] = GateSpecification(
     rot_count=6,
     name="Controlled U",
     parameters=["theta", "phi", "lam", "gamma"],
+    parameter_periods={
+        "theta": _FOUR_PI,
+        "phi": _TWO_PI,
+        "lam": _TWO_PI,
+        "gamma": _TWO_PI,
+    },
     qubits=["control_qubit", "target_qubit"],
 )
 
@@ -136,6 +153,7 @@ qiskit_gate_specifications["mcp"] = GateSpecification(
     needs_validation=True,
     name="Multi-Controlled Phase",
     parameters=["lam"],
+    parameter_periods={"lam": _TWO_PI},
     qubits=["control_qubits...", "target_qubit"],
 )
 
@@ -145,6 +163,7 @@ qiskit_gate_specifications["mcrx"] = GateSpecification(
     needs_validation=True,
     name="Multi-Controlled X Rotation",
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     qubits=["q_controls...", "q_target"],
 )
 
@@ -154,6 +173,7 @@ qiskit_gate_specifications["mcry"] = GateSpecification(
     needs_validation=True,
     name="Multi-Controlled Y Rotation",
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     qubits=["q_controls...", "q_target"],
 )
 
@@ -163,6 +183,7 @@ qiskit_gate_specifications["mcrz"] = GateSpecification(
     needs_validation=True,
     name="Multi-Controlled Z Rotation",
     parameters=["theta"],
+    parameter_periods={"theta": _FOUR_PI},
     qubits=["q_controls...", "q_target"],
 )
 
@@ -170,6 +191,7 @@ qiskit_gate_specifications["mcx"] = GateSpecification(
     needs_validation=True,
     name="Multi-Controlled X",
     parameters=["theta"],
+    parameter_periods={"theta": None},
     qubits=["control_qubits...", "target_qubit"],
 )
 
@@ -179,6 +201,7 @@ qiskit_gate_specifications["ms"] = GateSpecification(
     needs_validation=True,
     name="Mølmer–Sørensen",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubits..."],
 )
 
@@ -187,6 +210,7 @@ qiskit_gate_specifications["p"] = GateSpecification(
     rot_count=1,
     name="Phase",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit"],
 )
 
@@ -194,6 +218,7 @@ qiskit_gate_specifications["pauli"] = GateSpecification(
     needs_validation=True,
     name="Pauli",
     parameters=["pauli_string"],
+    parameter_periods={"pauli_string": None},
     qubits=["qubits..."],
 )
 
@@ -202,6 +227,7 @@ qiskit_gate_specifications["r"] = GateSpecification(
     rot_count=1,
     name="R",
     parameters=["theta", "phi"],
+    parameter_periods={"theta": _TWO_PI, "phi": _TWO_PI},
     qubits=["qubit"],
 )
 
@@ -224,6 +250,7 @@ qiskit_gate_specifications["rv"] = GateSpecification(
     rot_count=1,
     name="RV",
     parameters=["vx", "vy", "vz"],
+    parameter_periods={"vx": None, "vy": None, "vz": None},
     qubits=["qubit"],
     # qiskit's RVGate cannot be decomposed/transpiled while its parameters are
     # symbolic (unbound). Because this framework represents every trainable
@@ -239,6 +266,7 @@ qiskit_gate_specifications["rx"] = GateSpecification(
     rot_count=1,
     name="RX",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit"],
 )
 
@@ -247,6 +275,7 @@ qiskit_gate_specifications["rxx"] = GateSpecification(
     rot_count=1,
     name="RXX",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit1", "qubit2"],
 )
 
@@ -255,6 +284,7 @@ qiskit_gate_specifications["ry"] = GateSpecification(
     rot_count=1,
     name="RY",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit"],
 )
 
@@ -263,6 +293,7 @@ qiskit_gate_specifications["ryy"] = GateSpecification(
     rot_count=1,
     name="RYY",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit1", "qubit2"],
 )
 
@@ -271,6 +302,7 @@ qiskit_gate_specifications["rz"] = GateSpecification(
     rot_count=1,
     name="RZ",
     parameters=["phi"],
+    parameter_periods={"phi": _TWO_PI},
     qubits=["qubit"],
 )
 
@@ -279,6 +311,7 @@ qiskit_gate_specifications["rzx"] = GateSpecification(
     rot_count=1,
     name="RZX",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit1", "qubit2"],
 )
 
@@ -287,6 +320,7 @@ qiskit_gate_specifications["rzz"] = GateSpecification(
     rot_count=1,
     name="RZZ",
     parameters=["theta"],
+    parameter_periods={"theta": _TWO_PI},
     qubits=["qubit1", "qubit2"],
 )
 
@@ -332,6 +366,7 @@ qiskit_gate_specifications["u"] = GateSpecification(
     rot_count=1,
     name="U",
     parameters=["theta", "phi", "lam"],
+    parameter_periods={"theta": _TWO_PI, "phi": _TWO_PI, "lam": _TWO_PI},
     qubits=["qubit"],
 )
 
