@@ -217,6 +217,9 @@ logs/
 data/
 
 notes/
+.DS_Store
+exaqc_runs/
+
 
 # Credentials / secrets -- never commit these
 *qiskit-credentials*
