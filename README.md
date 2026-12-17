@@ -1625,11 +1625,15 @@ python scripts/spot_check_on_ibm_hardware.py --genome_json <genome>.json \
 
 **6. Closed-loop rollout on hardware.** One QPU job per step, so this is by far
 the most QPU-intensive probe. It runs until the episode ends, `--max_steps` is
-reached, the device refuses a job, or `--max_time` minutes have passed since the
-script started (default 5; `0` removes the limit, and a job still waiting when
-the limit is reached is cancelled). `--budget_seconds` also caps the estimated
-QPU seconds. Each step is appended to the CSV as it happens, so a stopped run
-keeps its partial trajectory:
+reached, the device refuses a job, or the script's total running time passes
+`--max_time` minutes (default 5; `0` removes the limit). That time counts from
+when the script starts, so it includes the imports, the simulator reference,
+connecting and transpiling, and every step. It is checked at the end of each
+step, so the step in progress always finishes, and the GIF and job metrics are
+written afterwards as usual (the final log line gives the script's total
+elapsed time, including them). `--budget_seconds` also caps the estimated QPU
+seconds. Each step is appended to the CSV as it happens, so a stopped run keeps
+its partial trajectory:
 
 ```
 python -u scripts/rollout_on_ibm_hardware.py --genome_json <genome>.json \

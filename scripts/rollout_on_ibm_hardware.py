@@ -4,11 +4,14 @@ Runs the evolved policy in its environment with **every action chosen by a real
 QPU**: each step binds the current observation into the circuit, runs it in a
 Qiskit Runtime ``Session`` (so the QPU stays reserved between steps rather than
 re-queuing), decodes the measured distribution into an action, and steps the
-environment -- until the episode ends, ``--max_steps`` is reached, or the device
-refuses a job (e.g. the allocation runs out), or ``--max_time`` minutes have
-passed since the script started. Every step is appended to the ``--output`` CSV
-immediately and logged as it happens, so a partial trajectory is never lost if
-the run stops early.
+environment -- until the episode ends, ``--max_steps`` is reached, the device
+refuses a job (e.g. the allocation runs out), or the script's total running
+time passes ``--max_time`` minutes. That limit counts everything since the
+script started (imports, the simulator reference, connecting and transpiling,
+and every step) and is checked at the end of each step, so the step in
+progress always finishes before the rollout stops. Every step is appended to
+the ``--output`` CSV immediately and logged as it happens, so a partial
+trajectory is never lost if the run stops early.
 
 Each CSV row also records the step's job ID and where its wall-clock time went
 (preparing the inputs, submitting, waiting for the result, local work, and the
@@ -51,6 +54,10 @@ from datetime import datetime
 from typing import Any
 
 import numpy as np
+
+#: When the script started (``time.monotonic()``), taken before the heavy imports
+#: below so ``--max_time`` measures the script's whole running time.
+SCRIPT_START: float = time.monotonic()
 
 # MuJoCo needs an offscreen GL backend to render frames on a headless host;
 # default to EGL unless the environment already chose one.
@@ -150,22 +157,6 @@ def greedy_env_action(
     else:
         action_tensor = torch.tensor(int(policy_part.argmax()))
     return to_env_action(action_tensor, environment)
-
-
-def seconds_left(deadline: float | None) -> float | None:
-    """Returns the seconds remaining before a ``time.monotonic()`` deadline.
-
-    Args:
-        deadline: The deadline as a ``time.monotonic()`` value, or ``None`` when
-            there is no time limit.
-
-    Returns:
-        The seconds left (never negative), or ``None`` when there is no limit.
-    """
-
-    if deadline is None:
-        return None
-    return max(0.0, deadline - time.monotonic())
 
 
 def deadline_passed(deadline: float | None) -> bool:
@@ -568,7 +559,6 @@ def simulator_reference(
     environment: RLEnvironment,
     seed: int,
     max_steps: int,
-    deadline: float | None = None,
 ) -> tuple[float, int]:
     """Rolls the identical episode out on the exact local simulator.
 
@@ -580,12 +570,9 @@ def simulator_reference(
         environment: The :class:`RLEnvironment` to play in.
         seed: Environment reset seed (the genome's recorded eval seed).
         max_steps: Maximum steps to roll.
-        deadline: A ``time.monotonic()`` time at which to stop early (the
-            ``--max_time`` limit), or ``None`` for no limit.
 
     Returns:
-        A tuple ``(return, steps_taken)``; a reference stopped by ``deadline``
-        covers only the steps taken.
+        A tuple ``(return, steps_taken)``.
     """
 
     import gymnasium as gym
@@ -595,11 +582,6 @@ def simulator_reference(
     total_return = 0.0
     steps = 0
     for _ in range(max_steps):
-        if deadline_passed(deadline):
-            logger.warning(
-                f"--max_time reached during the simulator reference after {steps} steps"
-            )
-            break
         action = select_action(genome, environment, observation, stochastic=False)
         observation, reward, terminated, truncated, _ = gym_env.step(action)
         total_return += float(reward)
@@ -656,10 +638,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--max_time",
         type=float,
         default=5.0,
-        help="Wall-clock limit in minutes, counted from when the script starts "
-        "(default: 5). The simulator reference and the rollout stop once it is "
-        "reached, and a job still waiting for its result is cancelled. The GIF "
-        "and job metrics are still written afterwards. 0 means no limit.",
+        help="Limit on the script's total running time in minutes, counted from "
+        "when it starts (default: 5; 0 means no limit). It is checked at the end "
+        "of each rollout step: once the script has run longer than this, the "
+        "rollout stops after the current step, and the GIF and job metrics are "
+        "then written as usual.",
     )
     parser.add_argument(
         "--skip_job_metrics",
@@ -728,7 +711,6 @@ def main() -> None:
         rollout to ``--output_gif``.
     """
 
-    start_time = time.monotonic()
     parser = build_parser()
     args = parser.parse_args()
 
@@ -739,7 +721,9 @@ def main() -> None:
         parser.error("--max_time must be 0 (no limit) or a positive number of minutes")
     if args.replay_csv and not args.output_gif:
         parser.error("--replay_csv renders to --output_gif, which must not be empty")
-    deadline = start_time + args.max_time * 60.0 if args.max_time > 0 else None
+    # The limit covers the script's whole running time, so it counts from the
+    # module-level SCRIPT_START (taken before the heavy imports), not from here.
+    deadline = SCRIPT_START + args.max_time * 60.0 if args.max_time > 0 else None
 
     serialized = load_genome_dict(args.genome_json, args.archive, args.genome_number)
     genome = CircuitGenome.from_dict(serialized)
@@ -788,19 +772,11 @@ def main() -> None:
         return
 
     # Exact simulator reference for the identical episode (local, no QPU).
-    sim_return, sim_steps = simulator_reference(
-        genome, environment, seed, max_steps, deadline
-    )
+    sim_return, sim_steps = simulator_reference(genome, environment, seed, max_steps)
     logger.info(
         f"simulator reference ({run_target}, same config): return={sim_return:.1f} "
         f"over {sim_steps} steps"
     )
-    if deadline_passed(deadline):
-        logger.warning(
-            f"--max_time ({args.max_time:g} min) reached before the rollout started; "
-            "nothing was submitted"
-        )
-        return
 
     # The IBM connection and the one-time transpile are only needed to touch the
     # QPU; a --simulate run skips them entirely (fully offline, no credentials).
@@ -861,7 +837,6 @@ def main() -> None:
         logger.info("running the rollout on the LOCAL SIMULATOR (no QPU time)")
     else:
         from qiskit_ibm_runtime import Session, SamplerV2
-        from qiskit_ibm_runtime.exceptions import RuntimeJobTimeoutError
 
         session_context = Session(backend=backend)
 
@@ -897,9 +872,6 @@ def main() -> None:
                 log_session_details(session, "start")
 
             for step in range(max_steps):
-                if deadline_passed(deadline):
-                    stop_reason = f"reached --max_time ({args.max_time:g} min)"
-                    break
                 if (
                     not simulate
                     and args.budget_seconds > 0
@@ -933,25 +905,12 @@ def main() -> None:
                     )
                     prepare_seconds = time.perf_counter() - step_start
                     circuit_start = time.perf_counter()
-                    job = None
                     try:
                         job = sampler.run([isa_step], shots=args.shots)
                         job_id = job.job_id()
                         submitted = time.perf_counter()
                         submit_seconds = submitted - circuit_start
-                        result = job.result(timeout=seconds_left(deadline))
-                    except RuntimeJobTimeoutError:
-                        stop_reason = (
-                            f"reached --max_time ({args.max_time:g} min) while "
-                            f"waiting for job {job_id} at step {step}"
-                        )
-                        logger.warning(stop_reason)
-                        try:
-                            job.cancel()
-                            logger.info(f"cancelled job {job_id}")
-                        except Exception as error:  # noqa: BLE001 - may have finished
-                            logger.warning(f"could not cancel job {job_id}: {error}")
-                        break
+                        result = job.result()
                     except Exception as error:  # noqa: BLE001 - device/alloc failure
                         stop_reason = f"device refused/failed at step {step}: {error}"
                         logger.warning(stop_reason)
@@ -1011,12 +970,21 @@ def main() -> None:
                 logger.info(
                     f"step {step:04d}: reward={float(reward):+.3f} "
                     f"return={episode_return:.1f} wait={wait_seconds:.2f}s "
-                    f"step={step_seconds:.2f}s qpu~{qpu_estimate:.0f}s"
+                    f"step={step_seconds:.2f}s qpu~{qpu_estimate:.0f}s "
+                    f"elapsed={time.monotonic() - SCRIPT_START:.1f}s"
                     + (f" job={job_id}" if job_id else "")
                 )
 
                 if terminated or truncated:
                     stop_reason = "episode ended"
+                    break
+                # --max_time is the script's total running time, checked only
+                # here, at the end of a step, so a step is never cut off midway.
+                if deadline_passed(deadline):
+                    stop_reason = (
+                        f"reached --max_time ({args.max_time:g} min) after "
+                        f"{time.monotonic() - SCRIPT_START:.1f}s"
+                    )
                     break
 
             if not simulate:
@@ -1057,8 +1025,10 @@ def main() -> None:
             f"(waiting for the circuit: {mean_or_none(wait_times):.2f}s); "
             f"total {sum(step_times) / 60.0:.1f} min"
         )
+    elapsed = time.monotonic() - SCRIPT_START
     logger.info(
-        f"  elapsed since start: {(time.monotonic() - start_time) / 60.0:.1f} min"
+        f"  elapsed since the script started: {elapsed:.1f}s "
+        f"({elapsed / 60.0:.1f} min, including the GIF and job metrics)"
     )
     if not args.simulate:
         logger.info(f"  estimated QPU used: ~{qpu_estimate:.0f}s")
