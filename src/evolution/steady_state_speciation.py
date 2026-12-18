@@ -203,7 +203,16 @@ class SteadyStateSpeciation(PopulationStrategy):
             max_species_size: Maximum retained genomes in any one species.
                 ``None`` uses ``max_population_size``. An explicit value must be
                 ``<=`` ``max_population_size``.
+            population_cutoff: Retained or evaluated genomes required before
+                initialization ends and crossover begins. ``None`` uses
+                ``max_population_size``. Must be ``>= 1`` and
+                ``<=`` ``max_population_size``.
             rng_seed: Seed for shuffle and parent draws; ``None`` is unseeded.
+
+        Returns:
+            None. Initializes the strategy's configuration attributes,
+            ``rng``, ``insertions``, ``species_list``, ``next_species_id``,
+            and ``assignment_species``.
 
         Raises:
             ValueError: If a constructor bound in the strategy contract is

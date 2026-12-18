@@ -432,8 +432,8 @@ search archive indexes that as the summary `species` column (alongside `island`
 for island searches) so the dashboard and MCP can filter and color by species
 the same way they do for islands. The archive's `run_info` records a
 `speciation` object with `max_population_size`, `max_species_size`,
-`species_threshold`, `circuit_distance`, `w_encoder`, `w_circuit`,
-`w_decoder`, and `inter_species_parent_rate`.
+`population_cutoff`, `species_threshold`, `circuit_distance`, `w_encoder`,
+`w_circuit`, `w_decoder`, and `inter_species_parent_rate`.
 Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
 `inter` (islands instead use `intra-island` / `inter-island`). The local run
 scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
