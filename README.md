@@ -64,6 +64,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [backfill_archive](#backfill_archive)
   - [classical_image_classification](#classical_image_classification)
   - [reinforcement_learning_fixed](#reinforcement_learning_fixed)
+- [Running a genome on Qiskit](#running-a-genome-on-qiskit)
 - [Reproducing 2026 PPSN results](#reproducing-2026-ppsn-results)
 - [Contributing](#contributing)
 
@@ -1165,6 +1166,7 @@ python3 -m src.examples.visualize_rl --archive ./artifacts/cartpole --genome_num
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON from the RL entry point, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--target` | from the genome | Backend to rebuild on: `pennylane` or `qiskit`. Switching renames gate parameters but keeps the trained weights, so the policy is numerically equivalent — use `qiskit` to run a PennyLane-evolved genome on the Qiskit backend (see [Running a genome on Qiskit](#running-a-genome-on-qiskit)) |
 | `--env` | from the genome | Override the environment |
 | `--episodes` | `3` | Episodes to play |
 | `--eval_policy` | `match` | Regime to roll out under: `match` replays the one the genome was scored under, or force `greedy` / `stochastic` |
@@ -1501,6 +1503,139 @@ Plus the shared trainer arguments (`--gamma`, `--learning_rate`,
 `--entropy_coef`, ...) and the per-algorithm arguments in
 [Trainers](#trainers). The rollout uses the policy the model was scored under
 (`greedy` for `--eval_policy both`).
+
+---
+
+## Running a genome on Qiskit
+
+The search runs on PennyLane, so the genomes it produces record
+`target: pennylane`. The same genome can be rebuilt on the **Qiskit** backend —
+the first step toward running an evolved circuit on real quantum hardware —
+without re-evolving or retraining it. For `visualize_rl` (and any code that calls
+`CircuitGenome.retarget`) this is a single flag:
+
+```
+python3 -m src.examples.visualize_rl --genome_json <genome>.json \
+    --episodes 20 --target qiskit
+```
+
+`--target qiskit` renames each gate's parameters to Qiskit's naming (a rotation
+is `phi` on PennyLane but `theta` on Qiskit; the `u` gate's third Euler angle is
+`delta` vs `lam`) and rebuilds the circuit on the Qiskit `SamplerQNN`. The
+trained gate weights and the classical encoder/decoder are untouched, so the
+policy is numerically equivalent to the PennyLane one on a simulator. Two things
+make that equivalence hold:
+
+- **Measurement ordering.** Qiskit indexes the probability vector little-endian
+  while PennyLane's `qml.probs` is big-endian. That backend-native convention is
+  deliberate (the teacher circuits rely on it), so instead of changing it,
+  `retarget` reverses the genome's output-qubit order when crossing backends,
+  which flips the readout index between the two conventions so the decoder sees
+  the probability vector it was trained on.
+- **Disabled gates.** Qiskit's `SamplerQNN` requires the declared weight
+  parameters to match the circuit's free parameters exactly, so
+  `generate_qiskit_circuit` sizes the weight vector to only the gates actually
+  added (enabled, not dropped) rather than to every gate, so genomes with
+  disabled gates build and train on Qiskit.
+
+Only `quantum_output_mode: "probs"` is supported on Qiskit (the mode RL and
+classification genomes already use); `expval` remains PennyLane-only.
+
+### On real IBM hardware
+
+The retargeted genome also runs on a real IBM Quantum device. Three standalone
+probes under [`scripts/`](scripts) take it from a single circuit to a full
+closed-loop rollout. Each defaults to a **dry run** (no QPU time) and only touches
+the device with `--submit`; authenticate once with
+`QiskitRuntimeService.save_account` (the IBM Cloud **API key** is the token, the
+instance **CRN** is the `--instance`).
+
+- **`scripts/run_on_ibm_hardware.py`** — bind one observation + the trained
+  weights, transpile for a device, run one circuit, and compare the hardware
+  distribution to the exact simulator (reports the QPU seconds used).
+- **`scripts/spot_check_on_ibm_hardware.py`** — run many captured observations in
+  one batched job and compare the decoded *actions* hardware-vs-simulator across
+  the states the policy actually visits.
+- **`scripts/rollout_on_ibm_hardware.py`** — a closed-loop RL rollout with every
+  action chosen by the QPU (in a Runtime `Session`), streaming a per-step CSV and
+  rendering a GIF; `--simulate` runs the identical loop on the local simulator.
+
+#### Running the hardware probes
+
+In the commands below, replace `<genome>.json`, `<account>` and `<backend>` with
+your genome, saved account name and IBM device. Every script also accepts
+`--archive` + `--genome_number` in place of `--genome_json`.
+
+What each mode touches:
+
+| Mode | Contacts IBM? | Uses QPU time? |
+|------|---------------|----------------|
+| `rollout_on_ibm_hardware.py --simulate` | no (fully offline, no credentials) | no |
+| `--verify_only` | yes (authenticates, lists backends) | no |
+| dry run (no `--submit`) | yes (fetches the device to transpile for it) | no |
+| `--submit` | yes | **yes** |
+
+**1. Save your credentials once.** The token is an IBM Cloud **IAM API key**
+(<https://cloud.ibm.com/iam/apikeys>), not the instance CRN; the instance is the
+CRN (`crn:v1:...`). Never commit either (the `.gitignore` excludes
+`*qiskit-credentials*` files):
+
+```
+python -c "from qiskit_ibm_runtime import QiskitRuntimeService as S; \
+    S.save_account(channel='ibm_quantum_platform', token='<API_KEY>', \
+    instance='<CRN>', name='<account>', set_as_default=True, overwrite=True)"
+```
+
+Alternatively, pass `--token` and `--instance` to any script instead of `--name`.
+
+**2. Run the noiseless reference offline.** This plays the identical closed-loop
+episode on the local simulator and writes the CSV and GIF, with no credentials:
+
+```
+python -u scripts/rollout_on_ibm_hardware.py --genome_json <genome>.json \
+    --simulate --target qiskit \
+    --output outputs/sim_qiskit.csv --output_gif outputs/sim_qiskit.gif
+```
+
+**3. Check the account** (connects, lists backends, builds nothing):
+
+```
+python scripts/run_on_ibm_hardware.py --genome_json <genome>.json \
+    --name <account> --verify_only
+```
+
+**4. One circuit on hardware** (drop `--submit` for a dry run that only
+transpiles):
+
+```
+python scripts/run_on_ibm_hardware.py --genome_json <genome>.json \
+    --name <account> --backend <backend> --shots 4096 --submit
+```
+
+**5. Batched spot-check** of the decoded actions over a set of visited states,
+in one job:
+
+```
+python scripts/spot_check_on_ibm_hardware.py --genome_json <genome>.json \
+    --name <account> --backend <backend> --n_observations 25 --shots 2048 --submit
+```
+
+**6. Closed-loop rollout on hardware.** One QPU job per step, so this is by far
+the most QPU-intensive probe. It runs until the episode ends, `--max_steps` is
+reached, or the device refuses a job; set `--budget_seconds` to cap it. Each
+step is appended to the CSV as it happens, so a stopped run keeps its partial
+trajectory:
+
+```
+python -u scripts/rollout_on_ibm_hardware.py --genome_json <genome>.json \
+    --name <account> --backend <backend> --shots 4096 --submit \
+    --output outputs/hardware_rollout.csv --output_gif outputs/hardware_rollout.gif
+```
+
+Leaving out `--backend` picks the least busy device. By default the rollout
+replays the genome's recorded evaluation seed and `max_steps`, so its return is
+directly comparable to the simulator's; `--seed` and `--max_steps` override
+them. Each script takes `--help` for its full argument list.
 
 ---
 

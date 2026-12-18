@@ -176,6 +176,53 @@ class Gate:
 
         return new_gate
 
+    def retarget(self, target: str) -> None:
+        """Switches this gate to a different backend, renaming its parameters.
+
+        PennyLane and qiskit name the *same* gate angle differently -- a single
+        rotation is ``phi`` on pennylane but ``theta`` on qiskit, and the U
+        gate's third Euler angle is ``delta`` on pennylane but ``lam`` on
+        qiskit. :meth:`add_to_qiskit_circuit` passes the parameter-dict keys
+        straight through as keyword arguments to the qiskit gate method, so a
+        genome evolved on one backend cannot be built on the other until its
+        keys match the target's spec. The parameter *values* are unchanged; only
+        the keys are renamed, positionally (``specs.parameters`` is in the same
+        order on both backends), and ``self.specs`` is swapped to the target's.
+
+        Args:
+            target: The backend to switch to -- ``"qiskit"`` or ``"pennylane"``.
+
+        Returns:
+            None. Updates ``self.target``, ``self.specs`` and the keys of
+            ``self.parameters`` in place. A no-op if already on ``target``.
+
+        Raises:
+            ValueError: If ``target`` is neither ``"qiskit"`` nor
+                ``"pennylane"``.
+            KeyError: If this gate's ``method_name`` has no specification for
+                ``target``.
+        """
+
+        if target == self.target:
+            return
+
+        if target == "qiskit":
+            new_specs = qiskit_gate_specifications[self.method_name]
+        elif target == "pennylane":
+            new_specs = pennylane_gate_specifications[self.method_name]
+        else:
+            raise ValueError(
+                f"Unknown target {target!r}; expected 'qiskit' or 'pennylane'."
+            )
+
+        old_specs = self.specs
+        self.parameters = {
+            new_specs.parameters[old_specs.parameters.index(name)]: value
+            for name, value in self.parameters.items()
+        }
+        self.target = target
+        self.specs = new_specs
+
     def copy(self, new_innovation_number: bool = False) -> Gate:
         """
         Creates a deep copy of this Gate.
