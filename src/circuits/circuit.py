@@ -478,60 +478,64 @@ class CircuitGenome:
                 shallowest[gate.innovation_number] = gate
         return shallowest
 
-    def enabled_gate_parameters(self) -> dict[int, list[float]]:
-        """Returns enabled-gate parameter values, one vector per innovation.
+    def encoder_parameters(self) -> list[float]:
+        """Returns the trainable encoder parameters in module order.
+
+        A missing encoder, or one that is not a ``torch.nn.Module``,
+        contributes nothing. Buffers are excluded.
+
+        Returns:
+            A flat list of finite floats. Empty when the encoder is not trainable.
+        """
+
+        return _trainable_parameter_values(getattr(self, "encoder", None))
+
+    def decoder_parameters(self) -> list[float]:
+        """Returns the trainable decoder parameters in module order.
+
+        A missing decoder, or one that is not a ``torch.nn.Module``,
+        contributes nothing. Buffers are excluded.
+
+        Returns:
+            A flat list of finite floats. Empty when the decoder is not trainable.
+        """
+
+        return _trainable_parameter_values(getattr(self, "decoder", None))
+
+    def enabled_circuit_coordinates(
+        self,
+    ) -> dict[int, list[tuple[str, float, float]] | None]:
+        """Returns enabled innovations as angle records or a presence marker.
 
         Disabled gates are omitted. When several enabled gates share an
-        innovation number, the shallowest (smallest depth) is kept. Values
-        follow the gate's parameter-dict order, which is the specification
-        order.
+        innovation number, the shallowest is kept. A gate with no parameters
+        is ``None``:
+        the distance treats it as a single presence bit. A parameterized gate
+        is ``(name, value, period)`` in specification order.
 
         Returns:
-            A mapping from innovation number to that gate's parameter values.
+            A mapping from innovation number to that gate's coordinates.
 
         Raises:
-            ValueError: If a stored parameter is not a finite real number.
+            ValueError: If a stored parameter is not a finite real number, or
+                a parameter has no angular period.
         """
 
-        return {
-            innovation: [
-                _gate_parameter_float(value) for value in gate.parameters.values()
-            ]
-            for innovation, gate in self._shallowest_enabled_gates().items()
-        }
-
-    def enabled_gate_parameter_names(self) -> dict[int, list[str]]:
-        """Returns enabled-gate parameter names, one list per innovation.
-
-        The gate chosen for each innovation is the same one
-        :meth:`enabled_gate_parameters` reads, and the names are in the same
-        order as those values.
-
-        Returns:
-            A mapping from innovation number to that gate's parameter names.
-        """
-
-        return {
-            innovation: list(gate.parameters.keys())
-            for innovation, gate in self._shallowest_enabled_gates().items()
-        }
-
-    def classical_parameters(self) -> list[float]:
-        """Returns trainable encoder parameters, then decoder parameters.
-
-        A missing stage, or a stage that is not a ``torch.nn.Module``,
-        contributes nothing. Buffers are excluded. Within one run the encoder
-        and decoder architectures are fixed, so two genomes share this order.
-
-        Returns:
-            A flat list of finite floats. Empty when neither stage is trainable.
-        """
-
-        encoder = getattr(self, "encoder", None)
-        decoder = getattr(self, "decoder", None)
-        return _trainable_parameter_values(encoder) + _trainable_parameter_values(
-            decoder
-        )
+        coordinates: dict[int, list[tuple[str, float, float]] | None] = {}
+        for innovation, gate in self._shallowest_enabled_gates().items():
+            if len(gate.parameters) == 0:
+                coordinates[innovation] = None
+                continue
+            angles: list[tuple[str, float, float]] = []
+            for name, value in gate.parameters.items():
+                period = gate.specs.get_parameter_period(name)
+                if period is None:
+                    raise ValueError(
+                        f"'{gate.method_name}' parameter '{name}' has no angular period"
+                    )
+                angles.append((name, _gate_parameter_float(value), float(period)))
+            coordinates[innovation] = angles
+        return coordinates
 
     def has_same_gates(self, other: CircuitGenome) -> bool:
         """

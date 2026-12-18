@@ -69,9 +69,10 @@ MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
 SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-0.5}
 
 #: Compatibility-distance coefficients (POPULATION=steady_state_speciation).
-C_S=${C_S:-1.0}
-C_Q=${C_Q:-1.0}
-C_C=${C_C:-1.0}
+CIRCUIT_DISTANCE=${CIRCUIT_DISTANCE:-both}
+W_ENCODER=${W_ENCODER:-0.3333333333333333}
+W_CIRCUIT=${W_CIRCUIT:-0.3333333333333333}
+W_DECODER=${W_DECODER:-0.3333333333333333}
 
 #: Fraction of multi-parent draws that mix two species
 #: (POPULATION=steady_state_speciation).
@@ -221,17 +222,18 @@ if [ "$POPULATION" = islands ]; then
 elif [ "$POPULATION" = steady_state_speciation ]; then
     require_positive MAX_POPULATION_SIZE "$MAX_POPULATION_SIZE"
     require_positive_float SPECIES_THRESHOLD "$SPECIES_THRESHOLD"
-    require_nonnegative_float C_S "$C_S"
-    require_nonnegative_float C_Q "$C_Q"
-    require_nonnegative_float C_C "$C_C"
+    require_nonnegative_float W_ENCODER "$W_ENCODER"
+    require_nonnegative_float W_CIRCUIT "$W_CIRCUIT"
+    require_nonnegative_float W_DECODER "$W_DECODER"
     require_unit_interval INTER_SPECIES_PARENT_RATE "$INTER_SPECIES_PARENT_RATE"
     POPULATION_ARGUMENTS=(
         steady_state_speciation
         --max_population_size "$MAX_POPULATION_SIZE"
         --species_threshold "$SPECIES_THRESHOLD"
-        --c_s "$C_S"
-        --c_q "$C_Q"
-        --c_c "$C_C"
+        --circuit_distance "$CIRCUIT_DISTANCE"
+        --w_encoder "$W_ENCODER"
+        --w_circuit "$W_CIRCUIT"
+        --w_decoder "$W_DECODER"
         --inter_species_parent_rate "$INTER_SPECIES_PARENT_RATE"
     )
     # e.g. ./exaqc_runs/iris_speciation_p30_t0.5

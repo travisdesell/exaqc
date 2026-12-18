@@ -95,21 +95,32 @@ class MockGenome:
             == other.get_historical_gate_innovations()
         )
 
-    def enabled_gate_parameters(self) -> dict[int, list[float]]:
-        """Returns quantum parameters for enabled gates.
+    def enabled_circuit_coordinates(
+        self,
+    ) -> dict[int, list[tuple[str, float, float]] | None]:
+        """Returns enabled innovations as angle records or a presence marker.
+
+        A non-empty parameter vector is a list of angles on a ``2π`` period.
+        Every other enabled innovation is parameter-free.
 
         Returns:
-            Parameter vectors keyed by innovation number.
+            Coordinates keyed by innovation number.
         """
 
-        return {
-            innovation: list(values)
-            for innovation, values in self._gate_parameters.items()
-            if innovation in self.get_historical_gate_innovations()
-        }
+        coordinates: dict[int, list[tuple[str, float, float]] | None] = {}
+        for innovation in self.get_historical_gate_innovations():
+            values = self._gate_parameters.get(innovation, [])
+            if len(values) == 0:
+                coordinates[innovation] = None
+                continue
+            coordinates[innovation] = [
+                (f"p{index}", float(value), 2.0 * math.pi)
+                for index, value in enumerate(values)
+            ]
+        return coordinates
 
-    def classical_parameters(self) -> list[float]:
-        """Returns classical encoder/decoder parameters.
+    def encoder_parameters(self) -> list[float]:
+        """Returns the mock's classical vector as encoder parameters.
 
         Returns:
             The classical parameter vector.
@@ -117,16 +128,26 @@ class MockGenome:
 
         return list(self._classical)
 
+    def decoder_parameters(self) -> list[float]:
+        """Returns no decoder parameters.
+
+        Returns:
+            An empty list.
+        """
+
+        return []
+
 
 def compatible(
     genome_number: int, loss: float, mask: int, target_metric: float | None = None
 ) -> MockGenome:
     """Returns a near-neighbor genome that can share a species under threshold 0.5.
 
-    Enabled innovations are ``{1, 2, 3, 100 + mask}``. Different ``mask`` values
-    are not enabled-gate duplicates. Pairwise Jaccard distance is
-    ``|△| / |union| = 2/5 = 0.4``, so they join when
-    ``species_threshold >= 0.4`` (including the production default 0.5).
+    Enabled innovations are ``{1, 2, 3, 100 + mask}``, all parameter-free.
+    Different ``mask`` values are not enabled-gate duplicates. Under the
+    default ``both`` distance with equal weights the circuit distance is
+    ``2`` and the full distance is ``2/3``, so they join when
+    ``species_threshold >= 2/3``.
 
     Args:
         genome_number: Unique identity.
@@ -179,19 +200,18 @@ def compare(left: MockGenome, right: MockGenome) -> int:
 
 def make_pop(
     max_population_size: int = 10,
-    species_threshold: float = 0.5,
+    species_threshold: float = 0.7,
     inter_species_parent_rate: float = 0.0,
     rng_seed: int = 0,
     **kwargs: object,
 ) -> SteadyStateSpeciation:
     """Builds a speciation strategy for unit tests.
 
-    The default threshold matches production (``0.5``). Under Jaccard
-    ``|I_a △ I_b| / |I_a ∪ I_b|`` the structural term lies in ``[0, 1]``.
-    Fully disjoint equal-size histories score ``1``, so they do not join at
-    ``0.5``. The previous ``|△| / max(|I|)`` default of ``0.6`` is not used.
-    An omitted ``max_species_size`` follows ``max_population_size``. Tests set
-    the cap explicitly when it should differ from global capacity.
+    The default threshold is ``0.7``, above the ``2/3`` distance between two
+    :func:`compatible` genomes and below the distance between disjoint
+    histories. Production's ``0.5`` is a different cutoff. An omitted
+    ``max_species_size`` follows ``max_population_size``. Tests set the cap
+    explicitly when it should differ from global capacity.
 
     Args:
         max_population_size: Global capacity.
@@ -298,13 +318,13 @@ def test_same_enabled_gates_are_duplicates_despite_disabled_history() -> None:
 def test_assignment_joins_at_exact_threshold() -> None:
     """A genome whose distance equals the threshold joins (non-strict)."""
 
-    # {1,2} vs {1,2,3}: one unmatched innovation, Jaccard d_s = 1/3.
-    pop = make_pop(species_threshold=1.0 / 3.0)
+    # Parameter-free gates, both mode, equal weights. One unmatched innovation
+    # is sqrt(2)/3. Two unmatched innovations are 2/3.
+    pop = make_pop(species_threshold=math.sqrt(2.0) / 3.0)
     pop.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop.insert_genome(MockGenome(2, [1, 2, 3], 0.3))
     assert len(pop.species_list) == 1
 
-    # {1,2} vs {1,3}: two unmatched innovations, Jaccard d_s = 2/3.
     pop2 = make_pop(species_threshold=2.0 / 3.0)
     pop2.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop2.insert_genome(MockGenome(2, [1, 3], 0.3))
@@ -315,7 +335,7 @@ def test_assignment_is_cyclic_not_shuffled() -> None:
     """Equal-threshold ties prefer species in cyclic order from the cursor."""
 
     # Build two species under a tight threshold, then raise it so a new genome
-    # is compatible with both (Jaccard δ = 1 ≤ 1) and must join the first examined.
+    # is within distance 1 of both and must join the first examined.
     pop = make_pop(species_threshold=0.5, rng_seed=0)
     pop.insert_genome(MockGenome(1, [1], 0.5))
     pop.insert_genome(MockGenome(2, [10], 0.5))
@@ -469,11 +489,11 @@ def test_restore_rejects_population_genomes_without_species_id() -> None:
 
 
 def test_quantum_and_classical_distance_can_split_species() -> None:
-    """Near-identical enabled sets still split when quantum/classical distance is large.
+    """Near-identical enabled sets still split when weight or encoder distance is large.
 
-    Enabled sets differ by one innovation so they are not duplicates. With
-    ``c_s = 0`` that structural gap does not contribute, so ``d_q`` / ``d_c``
-    decide the join.
+    Enabled sets differ by one innovation so they are not duplicates. The
+    circuit weight is zero in the classical case, and the encoder weight is
+    zero in the angle case, so each term decides the join on its own.
     """
 
     params_zero = {1: [0.0], 2: [0.0], 3: [0.0]}
@@ -500,12 +520,24 @@ def test_quantum_and_classical_distance_can_split_species() -> None:
         classical=[1.0, 0.0],
     )
 
-    quantum_pop = make_pop(species_threshold=0.5, c_s=0.0, c_q=1.0, c_c=0.0)
+    quantum_pop = make_pop(
+        species_threshold=0.5,
+        circuit_distance="weights",
+        w_encoder=0.0,
+        w_circuit=1.0,
+        w_decoder=0.0,
+    )
     quantum_pop.insert_genome(first)
     quantum_pop.insert_genome(quantum_far)
     assert len(quantum_pop.species_list) == 2
 
-    classical_pop = make_pop(species_threshold=0.5, c_s=0.0, c_q=0.0, c_c=1.0)
+    classical_pop = make_pop(
+        species_threshold=0.5,
+        circuit_distance="weights",
+        w_encoder=1.0,
+        w_circuit=0.0,
+        w_decoder=0.0,
+    )
     classical_pop.insert_genome(
         MockGenome(
             1,
@@ -534,9 +566,10 @@ def test_run_info_records_speciation_config() -> None:
         "max_species_size": 7,
         "population_cutoff": 12,
         "species_threshold": 0.4,
-        "c_s": 1.0,
-        "c_q": 1.0,
-        "c_c": 1.0,
+        "circuit_distance": "both",
+        "w_encoder": 1.0 / 3.0,
+        "w_circuit": 1.0 / 3.0,
+        "w_decoder": 1.0 / 3.0,
         "inter_species_parent_rate": 0.2,
     }
 
@@ -780,15 +813,20 @@ def test_constructor_and_parser_bounds() -> None:
     args = parser.parse_args([])
     assert args.species_threshold == 0.5
     assert args.inter_species_parent_rate == 0.1
-    assert args.c_s == 1.0
-    assert args.c_q == 1.0
-    assert args.c_c == 1.0
+    assert args.circuit_distance == "both"
+    assert args.w_encoder == pytest.approx(1.0 / 3.0)
+    assert args.w_circuit == pytest.approx(1.0 / 3.0)
+    assert args.w_decoder == pytest.approx(1.0 / 3.0)
     assert args.max_population_size == 30
     assert args.max_species_size is None
     assert args.population_cutoff is None
 
-    with pytest.raises(ValueError, match="c_q"):
-        make_pop(c_q=-0.1)
+    with pytest.raises(ValueError, match="w_circuit"):
+        make_pop(w_circuit=-0.1)
+    with pytest.raises(ValueError, match="sum to 1"):
+        make_pop(w_encoder=1.0, w_circuit=1.0, w_decoder=1.0)
+    with pytest.raises(ValueError, match="circuit_distance"):
+        make_pop(circuit_distance="jaccard")
     with pytest.raises(ValueError, match="max_population_size"):
         make_pop(max_population_size=0)
     with pytest.raises(ValueError, match="max_species_size"):

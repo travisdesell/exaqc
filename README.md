@@ -175,8 +175,9 @@ scripts of their own (see
 | `N_ISLANDS` / `MAX_ISLAND_SIZE` | `25` / `5` | `--n_islands` / `--max_island_size` (`islands` only; `--islands_to_extinct` is fixed at 1) |
 | `TOPOLOGY` | `2d_mesh 5 5` | `--topology` and its arguments, as one quoted value (`islands` only) |
 | `MAX_POPULATION_SIZE` | `30` | `--max_population_size` (`steady_state` and `steady_state_speciation`) |
-| `SPECIES_THRESHOLD` | `0.5` | `--species_threshold` (`steady_state_speciation` only; must be `> 0`) |
-| `C_S` / `C_Q` / `C_C` | `1.0` / `1.0` / `1.0` | `--c_s` / `--c_q` / `--c_c` (`steady_state_speciation` only; each `>= 0`) |
+| `SPECIES_THRESHOLD` | `0.5` | `--species_threshold` (`steady_state_speciation` only; must be `> 0`). `0.5` was calibrated for the previous Jaccard distance, not this Euclidean distance |
+| `CIRCUIT_DISTANCE` | `both` | `--circuit_distance`: `structure`, `weights`, or `both` (`steady_state_speciation` only) |
+| `W_ENCODER` / `W_CIRCUIT` / `W_DECODER` | `1/3` / `1/3` / `1/3` | `--w_encoder` / `--w_circuit` / `--w_decoder` (`steady_state_speciation` only; each `>= 0`, and they must sum to 1 unless `CIRCUIT_DISTANCE` is `structure`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (`steady_state_speciation` only; in `[0, 1]`) |
 | `INHERITANCE_MODE` | `lamarckian` | `--inheritance_mode`: `lamarckian` or `baldwinian` |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only` gates, as one quoted value |
@@ -414,18 +415,20 @@ Multi-word values take their arguments as separate tokens — for example
 ### [`steady_state_speciation`](./src/evolution/steady_state_speciation.py)
 
 A single population with global capacity, partitioned into **species** by the
-compatibility distance on an offspring and a species representative. That
-distance is `c_s * d_s + c_q * d_q + c_c * d_c`: `d_s` is the Jaccard distance
-of **enabled** gate innovation sets
-(`|I_a △ I_b| / |I_a ∪ I_b|`, and `0` when both sets are empty), so it lies in
-`[0, 1]`. `d_q` is the Euclidean length of the shortest `2π` angle differences
-over the union of parameterized enabled gates, comparing a missing side to
-zero. `d_c` is the Euclidean distance between trainable encoder and decoder
-parameters (weights and biases). Disabled gates do not enter. A task with no
-trainable classical component has `d_c = 0`. Jaccard is softer than the
-previous `|△| / max(|I|)` term (which reached `2`); the default threshold was
-recalibrated from `0.6` to `0.5` (the equal-size structure-only map of `0.6`
-is about `0.462`).
+Euclidean distance on an offspring and a species representative:
+
+`w_encoder * ||E|| + w_circuit * d_circuit + w_decoder * ||D||`,
+
+with the three weights summing to 1. `E` and `D` are the trainable encoder and
+decoder parameters. `d_circuit` depends on `--circuit_distance`. `structure`
+compares one `1`/`0` presence bit per enabled innovation and ignores the
+encoder and decoder weights. `weights` compares each angle by the shortest
+step on that parameter's period (a missing side is `0`) and adds a `1`/`0`
+presence bit for each parameter-free gate. `both` is the Euclidean combination
+of those two vectors, so a parameter-free gate enabled on only one genome is
+counted twice. Disabled gates are absent. The default threshold `0.5` was
+calibrated for the previous Jaccard distance, not for this formula. An archive
+that recorded `c_s`, `c_q`, or `c_c` cannot be continued.
 A new genome joins the first compatible species (`distance ≤ --species_threshold`)
 or starts its own. Before that distance is consulted, speciation applies the
 same duplicate rule as steady state and islands: two genomes with the same
@@ -447,7 +450,8 @@ search archive indexes that as the summary `species` column (alongside `island`
 for island searches) so the dashboard and MCP can filter and color by species
 the same way they do for islands. The archive's `run_info` records a
 `speciation` object with `max_population_size`, `max_species_size`,
-`species_threshold`, `c_s`, `c_q`, `c_c`, and `inter_species_parent_rate`.
+`species_threshold`, `circuit_distance`, `w_encoder`, `w_circuit`,
+`w_decoder`, and `inter_species_parent_rate`.
 Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
 `inter` (islands instead use `intra-island` / `inter-island`). The local run
 scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
@@ -460,10 +464,11 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 | `--max_population_size` | `30` | Genomes retained across all species |
 | `--max_species_size` | `None` | Max genomes in any one species. When omitted, equals `--max_population_size`. An explicit value must be `<= --max_population_size`. Full niches drop their worst member (species count uncapped) |
 | `--population_cutoff` | `None` | Retained or evaluated genomes required before initialization ends and crossover begins. When omitted, equals `--max_population_size`. Must be `>= 1` and `<= --max_population_size` |
-| `--species_threshold` | `0.5` | Join a species iff the compatibility distance is at most this (must be `> 0`) |
-| `--c_s` | `1.0` | Coefficient on the structural distance |
-| `--c_q` | `1.0` | Coefficient on the quantum angular distance |
-| `--c_c` | `1.0` | Coefficient on the classical encoder and decoder distance |
+| `--species_threshold` | `0.5` | Join a species iff the Euclidean distance is at most this (must be `> 0`). `0.5` was calibrated for the previous Jaccard distance |
+| `--circuit_distance` | `both` | `structure`, `weights`, or `both`. `structure` returns the presence-bit distance and ignores the encoder and decoder weights |
+| `--w_encoder` | `1/3` | Weight on the encoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
+| `--w_circuit` | `1/3` | Weight on the circuit distance. With the other two weights, must sum to 1. Ignored for `structure` |
+| `--w_decoder` | `1/3` | Weight on the decoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--inter_species_parent_rate` | `0.1` | Fraction of multi-parent requests that mix two species |
 
 ### Choosing a population strategy
@@ -1218,15 +1223,16 @@ defaults follow the Walker2d islands runs
 budget is `10000` rather than those runs' `50000`. Population defaults are 300
 genomes with at most 15 genomes per species (species count uncapped), threshold
 `3.0`, and the full three-term distance
-`c_s = 1`, `c_q = 0.4`, `c_c = 0.3` (structure full weight; quantum/classical
-active). Jobs use Slurm account `examm-rnn` on partition `tigris`, write under
+equal encoder, circuit, and decoder weights and `--circuit_distance both`.
+The threshold `3.0` was calibrated for the previous distance, not this one.
+Jobs use Slurm account `examm-rnn` on partition `tigris`, write under
 `/home/os9660/exaqc`, and activate `/home/os9660/envs/exaqc`. Capacity,
 per-species size, threshold and weights are part of the archive name, so two
 calibration cells do not resume each other.
 
 ```
 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
-C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
+W_ENCODER=0.2 W_CIRCUIT=0.6 W_DECODER=0.2 CIRCUIT_DISTANCE=both sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 ```
 
 | Variable | Default | Description |
@@ -1234,7 +1240,8 @@ C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct
 | `MAX_POPULATION_SIZE` | `300` | `--max_population_size` |
 | `MAX_SPECIES_SIZE` | `15` | `--max_species_size`; max genomes per species; full niches drop their worst (species count uncapped) |
 | `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (must be `> 0`) |
-| `C_S` / `C_Q` / `C_C` | `1` / `0.4` / `0.3` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
+| `CIRCUIT_DISTANCE` | `both` | `--circuit_distance`: `structure`, `weights`, or `both` |
+| `W_ENCODER` / `W_CIRCUIT` / `W_DECODER` | `1/3` / `1/3` / `1/3` | `--w_encoder` / `--w_circuit` / `--w_decoder` (each `>= 0`; must sum to 1 unless `CIRCUIT_DISTANCE` is `structure`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
 | `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
@@ -1436,7 +1443,8 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   out in a circle, each node sized by how many genomes it holds and shaded by
   its best value of the charted metric, with an edge for every genome created
   in one species from a parent in another. The recorded `--species_threshold`,
-  capacity, inter-species parent rate and `c_s` / `c_q` / `c_c` sit under the
+  capacity, inter-species parent rate, circuit distance, and the encoder,
+  circuit, and decoder weights sit under the
   graph, then a table of each species' size and best genome. Clicking a species
   colors the chart around it. While a genome is selected (and *highlight
   selected lineage* is on), arrows show where its ancestry crossed between

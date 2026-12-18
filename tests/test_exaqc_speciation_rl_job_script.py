@@ -2,7 +2,7 @@
 
 ``scripts/exaqc_speciation_rl_job.sh`` builds a command line for
 :mod:`src.examples.reinforcement_learning`. These tests keep that command
-parseable and keep ``c_q`` / ``c_c`` in the archive name the submitter builds.
+parseable and keep the distance weights in the archive name the submitter builds.
 """
 
 from __future__ import annotations
@@ -56,9 +56,10 @@ _SETTING_VARIABLES: tuple[str, ...] = (
     "MAX_POPULATION_SIZE",
     "MAX_SPECIES_SIZE",
     "SPECIES_THRESHOLD",
-    "C_S",
-    "C_Q",
-    "C_C",
+    "CIRCUIT_DISTANCE",
+    "W_ENCODER",
+    "W_CIRCUIT",
+    "W_DECODER",
     "INTER_SPECIES_PARENT_RATE",
     "TIME_LIMIT",
     "SLURM_ACCOUNT",
@@ -76,7 +77,7 @@ def _script_environment(**settings: str) -> dict[str, str]:
     """Builds a dry-run environment holding only the given script settings.
 
     Args:
-        **settings: Setting variables to set, e.g. ``C_Q="0"``.
+        **settings: Setting variables to set, e.g. ``W_CIRCUIT="0"``.
 
     Returns:
         The current environment without inherited setting variables, plus
@@ -95,8 +96,10 @@ def _job_command(
     environment: str,
     healthy_reward: str | None = None,
     settings: dict[str, str] | None = None,
-    c_q: str = "0",
-    c_c: str = "0",
+    w_encoder: str = "0.2",
+    w_circuit: str = "0.5",
+    w_decoder: str = "0.3",
+    circuit_distance: str = "both",
 ) -> list[str]:
     """Runs the job script in dry-run mode and returns its search arguments.
 
@@ -104,8 +107,10 @@ def _job_command(
         environment: The ``--env`` value to build the command for.
         healthy_reward: Value for ``HEALTHY_REWARD``, or None to leave it unset.
         settings: Further setting variables, or None.
-        c_q: Quantum-distance coefficient passed as a job argument.
-        c_c: Classical-distance coefficient passed as a job argument.
+        w_encoder: Encoder weight passed as a job argument.
+        w_circuit: Circuit weight passed as a job argument.
+        w_decoder: Decoder weight passed as a job argument.
+        circuit_distance: Circuit mode passed as a job argument.
 
     Returns:
         Arguments after the module name.
@@ -121,12 +126,13 @@ def _job_command(
             environment,
             "6",
             "6",
-            f"exaqc_all_speciation_p500_ss30_t3.0_cs1_cq{c_q}_cc{c_c}_{environment}_1",
+            f"exaqc_all_speciation_p500_ss30_t3.0_{circuit_distance}_{environment}_1",
             "500",
             "3.0",
-            "1",
-            c_q,
-            c_c,
+            w_encoder,
+            w_circuit,
+            w_decoder,
+            circuit_distance,
             "0.1",
         ],
         capture_output=True,
@@ -180,9 +186,10 @@ def test_job_command_parses(environment: str) -> None:
     assert args.max_population_size == 500
     assert args.max_species_size == 30
     assert args.species_threshold == 3.0
-    assert args.c_s == 1.0
-    assert args.c_q == 0.0
-    assert args.c_c == 0.0
+    assert args.circuit_distance == "both"
+    assert args.w_encoder == pytest.approx(0.2)
+    assert args.w_circuit == pytest.approx(0.5)
+    assert args.w_decoder == pytest.approx(0.3)
     assert args.inter_species_parent_rate == 0.1
     assert args.learning_rate == 0.0005
     assert args.entropy_coef == 0.015
@@ -229,22 +236,25 @@ def test_default_gate_set_names_only_real_gates() -> None:
 
 
 def test_coefficients_reach_the_command() -> None:
-    """A calibration cell's ``c_q`` and ``c_c`` are the flags the job runs."""
+    """A calibration cell's circuit weights are the flags the job runs."""
 
-    arguments = _job_command("walker2d", c_q="0", c_c="1")
+    arguments = _job_command(
+        "walker2d", w_encoder="0", w_circuit="0", w_decoder="1", circuit_distance="weights"
+    )
     with contextlib.redirect_stderr(io.StringIO()):
         parsed = build_parser().parse_args(arguments)
 
-    assert parsed.c_q == 0.0
-    assert parsed.c_c == 1.0
-    assert parsed.c_s == 1.0
+    assert parsed.w_encoder == 0.0
+    assert parsed.w_circuit == 0.0
+    assert parsed.w_decoder == 1.0
+    assert parsed.circuit_distance == "weights"
 
 
 def test_submit_names_encode_coefficients() -> None:
     """Each submitted job name carries population, threshold, and the weights.
 
-    ``--restart`` defaults to ``auto``, so two ``(c_q, c_c)`` cells must not
-    share an archive directory.
+    ``--restart`` defaults to ``auto``, so two weight cells must not share an
+    archive directory.
     """
 
     submitted = subprocess.run(
@@ -260,7 +270,7 @@ def test_submit_names_encode_coefficients() -> None:
         ],
         capture_output=True,
         text=True,
-        env=_script_environment(C_Q="0", C_C="1"),
+        env=_script_environment(W_ENCODER="0", W_CIRCUIT="0", W_DECODER="1"),
     )
     assert submitted.returncode == 0, submitted.stderr
 
@@ -271,7 +281,7 @@ def test_submit_names_encode_coefficients() -> None:
     for line in lines:
         argv = shlex.split(line)
         name = argv[argv.index("-J") + 1]
-        assert "speciation_p300_ss15_t3.0_cs1_cq0_cc1_walker2d" in name
+        assert "speciation_p300_ss15_t3.0_both_we0_wc0_wd1_walker2d" in name
         position = next(
             index
             for index, value in enumerate(argv)
@@ -281,7 +291,9 @@ def test_submit_names_encode_coefficients() -> None:
             ["bash", str(JOB_SCRIPT), *argv[position + 1 :]],
             capture_output=True,
             text=True,
-            env=_script_environment(C_Q="0", C_C="1", MAX_SPECIES_SIZE="15"),
+            env=_script_environment(
+                W_ENCODER="0", W_CIRCUIT="0", W_DECODER="1", MAX_SPECIES_SIZE="15"
+            ),
         )
         assert built.returncode == 0, built.stderr
         command = shlex.split(built.stdout)
@@ -291,8 +303,9 @@ def test_submit_names_encode_coefficients() -> None:
             parsed = build_parser().parse_args(
                 command[command.index("src.examples.reinforcement_learning") + 1 :]
             )
-        assert parsed.c_q == 0.0
-        assert parsed.c_c == 1.0
+        assert parsed.w_encoder == 0.0
+        assert parsed.w_circuit == 0.0
+        assert parsed.w_decoder == 1.0
         assert parsed.species_threshold == 3.0
         assert parsed.max_population_size == 300
         assert parsed.max_species_size == 15
@@ -314,9 +327,10 @@ def test_healthy_reward_is_rejected_when_it_cannot_apply() -> None:
             "exaqc_t_speciation_p30_t1.3_cs1_cq1_cc1_cartpole_1",
             "30",
             "1.3",
+            "0",
+            "0",
             "1",
-            "1",
-            "1",
+            "weights",
         ],
         capture_output=True,
         text=True,
@@ -330,8 +344,8 @@ def test_healthy_reward_is_rejected_when_it_cannot_apply() -> None:
 @pytest.mark.parametrize(
     "variable,value",
     [
-        ("C_Q", "-1"),
-        ("C_C", "abc"),
+        ("W_CIRCUIT", "-1"),
+        ("W_DECODER", "abc"),
         ("SPECIES_THRESHOLD", "0"),
         ("MAX_POPULATION_SIZE", "0"),
         ("EPISODES", "ten"),

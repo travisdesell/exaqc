@@ -93,9 +93,10 @@ def speciation_args(**overrides: Any) -> Namespace:
         "max_population_size": 8,
         "max_species_size": 4,
         "species_threshold": 0.6,
-        "c_s": 1.0,
-        "c_q": 1.0,
-        "c_c": 1.0,
+        "circuit_distance": "both",
+        "w_encoder": 1.0 / 3.0,
+        "w_circuit": 1.0 / 3.0,
+        "w_decoder": 1.0 / 3.0,
         "inter_species_parent_rate": 0.1,
     }
     values.update(overrides)
@@ -130,9 +131,10 @@ def test_from_args_builds_speciation_population() -> None:
     assert population.max_population_size == 8
     assert population.max_species_size == 4
     assert population.species_threshold == 0.6
-    assert population.c_s == 1.0
-    assert population.c_q == 1.0
-    assert population.c_c == 1.0
+    assert population.circuit_distance == "both"
+    assert population.w_encoder == pytest.approx(1.0 / 3.0)
+    assert population.w_circuit == pytest.approx(1.0 / 3.0)
+    assert population.w_decoder == pytest.approx(1.0 / 3.0)
     assert population.inter_species_parent_rate == 0.1
 
 

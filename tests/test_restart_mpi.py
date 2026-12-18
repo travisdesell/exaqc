@@ -336,12 +336,14 @@ def test_a_distributed_speciation_run_continues_across_a_restart(tmp_path) -> No
         "4",
         "--species_threshold",
         "0.6",
-        "--c_s",
-        "1.0",
-        "--c_q",
-        "1.0",
-        "--c_c",
-        "1.0",
+        "--circuit_distance",
+        "both",
+        "--w_encoder",
+        "0.2",
+        "--w_circuit",
+        "0.5",
+        "--w_decoder",
+        "0.3",
     ]
 
     assert_ran(run_search(out_dir, number_genomes=6, population_args=population_args))

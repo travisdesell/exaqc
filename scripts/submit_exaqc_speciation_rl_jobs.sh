@@ -9,14 +9,15 @@
 #
 #   sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
 #
-# Override c_s / c_q / c_c by resubmitting with those variables and a new tag.
+# Override the distance weights by resubmitting with those variables and a new tag.
 # Weights land in the archive name, so cells do not resume one another:
 #
-#   C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
+#   W_ENCODER=0.2 W_CIRCUIT=0.6 W_DECODER=0.2 CIRCUIT_DISTANCE=both sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 #
 # Defaults: global population 300, at most 15 genomes per species (species
 # count uncapped), threshold 3.0, and the full three-term distance
-# c_s=1, c_q=0.4, c_c=0.3 (structure full weight; quantum/classical active).
+# Equal encoder, circuit, and decoder weights, circuit distance "both".
+# The threshold 3.0 was calibrated for the previous distance, not this one.
 # The trainer settings live in scripts/exaqc_speciation_rl_job.sh.
 #
 # Environment variables:
@@ -25,7 +26,9 @@
 #                             joining a full niche drops its worst member;
 #                             exported to the job script)
 #   SPECIES_THRESHOLD         join when delta <= this (default 3.0, must be > 0)
-#   C_S / C_Q / C_C           distance weights (default 1 / 0.4 / 0.3, each >= 0)
+#   W_ENCODER / W_CIRCUIT / W_DECODER
+#                             distance weights (default 1/3 each; must sum to 1)
+#   CIRCUIT_DISTANCE          structure, weights, or both (default both)
 #   INTER_SPECIES_PARENT_RATE fraction of multi-parent draws that mix species
 #                             (default 0.1, in [0, 1])
 #   EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY, NUMBER_GENOMES, EVAL_SEED, USE_ONLY,
@@ -52,9 +55,10 @@ if [ -n "${POPULATION_CUTOFF:-}" ]; then
     export POPULATION_CUTOFF
 fi
 SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-3.0}
-C_S=${C_S:-1}
-C_Q=${C_Q:-0.4}
-C_C=${C_C:-0.3}
+CIRCUIT_DISTANCE=${CIRCUIT_DISTANCE:-both}
+W_ENCODER=${W_ENCODER:-0.3333333333333333}
+W_CIRCUIT=${W_CIRCUIT:-0.3333333333333333}
+W_DECODER=${W_DECODER:-0.3333333333333333}
 INTER_SPECIES_PARENT_RATE=${INTER_SPECIES_PARENT_RATE:-0.1}
 
 ENVIRONMENTS="cartpole acrobot mountaincar mountaincar_continuous frozenlake pendulum hopper walker2d halfcheetah ant humanoid"
@@ -72,10 +76,11 @@ usage: sh scripts/submit_exaqc_speciation_rl_jobs.sh <min_run> <max_run> <tag> <
 
 examples:
   sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 all walker2d 6 6
-  C_S=0.8 C_Q=0.2 C_C=0.2 sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
+  W_ENCODER=0.2 W_CIRCUIT=0.6 W_DECODER=0.2 CIRCUIT_DISTANCE=both sh scripts/submit_exaqc_speciation_rl_jobs.sh 1 5 struct_heavy walker2d 6 6
 
 environment variables (all optional; see the comments at the top of this script):
-  MAX_POPULATION_SIZE, MAX_SPECIES_SIZE, SPECIES_THRESHOLD, C_S, C_Q, C_C,
+  MAX_POPULATION_SIZE, MAX_SPECIES_SIZE, SPECIES_THRESHOLD, CIRCUIT_DISTANCE,
+  W_ENCODER, W_CIRCUIT, W_DECODER,
   INTER_SPECIES_PARENT_RATE, EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY,
   NUMBER_GENOMES, EVAL_SEED, USE_ONLY, HEALTHY_REWARD, TIME_LIMIT, DRY_RUN,
   ARCHIVE_DIR, LOG_DIR, SLURM_ACCOUNT, SLURM_PARTITION
@@ -181,9 +186,9 @@ is_whole_number "$MAX_SPECIES_SIZE" && [ "$MAX_SPECIES_SIZE" -gt 0 ] ||
     die "MAX_SPECIES_SIZE ($MAX_SPECIES_SIZE) must be <= MAX_POPULATION_SIZE ($MAX_POPULATION_SIZE)"
 
 require_positive_decimal SPECIES_THRESHOLD "$SPECIES_THRESHOLD"
-require_nonnegative_decimal C_S "$C_S"
-require_nonnegative_decimal C_Q "$C_Q"
-require_nonnegative_decimal C_C "$C_C"
+require_nonnegative_decimal W_ENCODER "$W_ENCODER"
+require_nonnegative_decimal W_CIRCUIT "$W_CIRCUIT"
+require_nonnegative_decimal W_DECODER "$W_DECODER"
 require_unit_interval INTER_SPECIES_PARENT_RATE "$INTER_SPECIES_PARENT_RATE"
 
 if [ -n "${EPISODES:-}" ]; then
@@ -242,7 +247,7 @@ JOB_SCRIPT="$SCRIPT_DIR/exaqc_speciation_rl_job.sh"
     die "the job script is missing: $JOB_SCRIPT"
 
 log "arguments ok: runs ${MIN_RUN}-${MAX_RUN} tag=${TAG} env=${ENVIRONMENT} qubits=${INPUT_QUBITS}/${OUTPUT_QUBITS}"
-log "speciation: P=${MAX_POPULATION_SIZE} S=${MAX_SPECIES_SIZE} T=${SPECIES_THRESHOLD} c_s=${C_S} c_q=${C_Q} c_c=${C_C} inter=${INTER_SPECIES_PARENT_RATE}"
+log "speciation: P=${MAX_POPULATION_SIZE} S=${MAX_SPECIES_SIZE} T=${SPECIES_THRESHOLD} circuit=${CIRCUIT_DISTANCE} w_encoder=${W_ENCODER} w_circuit=${W_CIRCUIT} w_decoder=${W_DECODER} inter=${INTER_SPECIES_PARENT_RATE}"
 log "archives=${ARCHIVE_DIR} logs=${LOG_DIR} job=${JOB_SCRIPT}"
 
 if [ -z "${DRY_RUN:-}" ]; then
@@ -256,7 +261,7 @@ fi
 
 # Capacity, per-species size, threshold and weights are part of the name so a
 # calibration cell cannot resume another.
-RUN_TAG="speciation_p${MAX_POPULATION_SIZE}_ss${MAX_SPECIES_SIZE}_t${SPECIES_THRESHOLD}_cs${C_S}_cq${C_Q}_cc${C_C}"
+RUN_TAG="speciation_p${MAX_POPULATION_SIZE}_ss${MAX_SPECIES_SIZE}_t${SPECIES_THRESHOLD}_${CIRCUIT_DISTANCE}_we${W_ENCODER}_wc${W_CIRCUIT}_wd${W_DECODER}"
 
 run=$MIN_RUN
 while [ "$run" -le "$MAX_RUN" ]; do
@@ -276,9 +281,10 @@ while [ "$run" -le "$MAX_RUN" ]; do
         "$name" \
         "$MAX_POPULATION_SIZE" \
         "$SPECIES_THRESHOLD" \
-        "$C_S" \
-        "$C_Q" \
-        "$C_C" \
+        "$W_ENCODER" \
+        "$W_CIRCUIT" \
+        "$W_DECODER" \
+        "$CIRCUIT_DISTANCE" \
         "$INTER_SPECIES_PARENT_RATE"
 
     if [ -n "${DRY_RUN:-}" ]; then

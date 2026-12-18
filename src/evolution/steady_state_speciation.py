@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from src.circuits.circuit import CircuitGenome
-from src.evolution.compatibility_distance import compatibility_distance
+from src.evolution.compatibility_distance import euclidean_distance
 from src.evolution.population_strategy import PopulationStrategy, mark_discarded
 
 if TYPE_CHECKING:
@@ -110,31 +110,52 @@ class SteadyStateSpeciation(PopulationStrategy):
             type=float,
             default=0.5,
             help=(
-                "Join a species iff the compatibility distance is at most this "
-                "threshold (must be > 0). Default 0.5 matches Jaccard d_s in "
-                "[0, 1]; the previous 0.6 was for |symdiff|/max(|I|)."
+                "Join a species iff the Euclidean distance is at most this "
+                "threshold (must be > 0). The number 0.5 was calibrated for "
+                "the previous Jaccard distance, not for this formula."
             ),
         )
         parser.add_argument(
-            "--c_s",
-            type=float,
-            default=1.0,
-            help="Coefficient on the structural distance (unmatched enabled gate innovations).",
-        )
-        parser.add_argument(
-            "--c_q",
-            type=float,
-            default=1.0,
+            "--circuit_distance",
+            choices=("structure", "weights", "both"),
+            default="both",
             help=(
-                "Coefficient on the quantum angular distance over the union of "
-                "parameterized enabled gates (a missing side is compared to zero)."
+                "Circuit vector inside the Euclidean distance. 'structure' is "
+                "presence bits only and ignores the encoder and decoder "
+                "weights. 'weights' compares angles on each parameter's period "
+                "and a presence bit for each parameter-free gate. 'both' "
+                "combines those two vectors."
             ),
         )
         parser.add_argument(
-            "--c_c",
+            "--w_encoder",
             type=float,
-            default=1.0,
-            help="Coefficient on the classical encoder and decoder parameter distance.",
+            default=1.0 / 3.0,
+            help=(
+                "Weight on the encoder distance. With --w_circuit and "
+                "--w_decoder, must sum to 1. Ignored when --circuit_distance "
+                "is structure."
+            ),
+        )
+        parser.add_argument(
+            "--w_circuit",
+            type=float,
+            default=1.0 / 3.0,
+            help=(
+                "Weight on the circuit distance. With --w_encoder and "
+                "--w_decoder, must sum to 1. Ignored when --circuit_distance "
+                "is structure."
+            ),
+        )
+        parser.add_argument(
+            "--w_decoder",
+            type=float,
+            default=1.0 / 3.0,
+            help=(
+                "Weight on the decoder distance. With --w_encoder and "
+                "--w_circuit, must sum to 1. Ignored when --circuit_distance "
+                "is structure."
+            ),
         )
         parser.add_argument(
             "--inter_species_parent_rate",
@@ -148,9 +169,10 @@ class SteadyStateSpeciation(PopulationStrategy):
         max_population_size: int,
         compare: Callable[[CircuitGenome, CircuitGenome], int],
         species_threshold: float = 0.5,
-        c_s: float = 1.0,
-        c_q: float = 1.0,
-        c_c: float = 1.0,
+        circuit_distance: str = "both",
+        w_encoder: float = 1.0 / 3.0,
+        w_circuit: float = 1.0 / 3.0,
+        w_decoder: float = 1.0 / 3.0,
         inter_species_parent_rate: float = 0.1,
         max_species_size: int | None = None,
         population_cutoff: int | None = None,
@@ -166,11 +188,15 @@ class SteadyStateSpeciation(PopulationStrategy):
             max_population_size: Maximum retained genomes across all species.
             compare: Ordering used for fitness (negative means the first genome
                 is better).
-            species_threshold: Join when the compatibility distance is at most
-                this value.
-            c_s: Coefficient on the structural distance.
-            c_q: Coefficient on the quantum angular distance.
-            c_c: Coefficient on the classical encoder and decoder distance.
+            species_threshold: Join when the Euclidean distance is at most this
+                value. ``0.5`` was calibrated for the previous Jaccard distance.
+            circuit_distance: ``"structure"``, ``"weights"``, or ``"both"``.
+            w_encoder: Weight on the encoder distance. Ignored for
+                ``"structure"``.
+            w_circuit: Weight on the circuit distance. Ignored for
+                ``"structure"``.
+            w_decoder: Weight on the decoder distance. Ignored for
+                ``"structure"``.
             inter_species_parent_rate: Probability a multi-parent request mixes
                 species, when that path is eligible.
             max_species_size: Maximum retained genomes in any one species.
@@ -205,18 +231,29 @@ class SteadyStateSpeciation(PopulationStrategy):
             )
         if not math.isfinite(species_threshold) or species_threshold <= 0.0:
             raise ValueError("species_threshold must be a finite number > 0")
-        for name, coefficient in (
-            ("c_s", c_s),
-            ("c_q", c_q),
-            ("c_c", c_c),
-        ):
-            if (
-                isinstance(coefficient, bool)
-                or not isinstance(coefficient, (int, float))
-                or not math.isfinite(float(coefficient))
-                or float(coefficient) < 0.0
+        if circuit_distance not in ("structure", "weights", "both"):
+            raise ValueError(
+                "circuit_distance must be 'structure', 'weights', or 'both'"
+            )
+        if circuit_distance != "structure":
+            for name, coefficient in (
+                ("w_encoder", w_encoder),
+                ("w_circuit", w_circuit),
+                ("w_decoder", w_decoder),
             ):
-                raise ValueError(f"{name} must be a finite non-negative number")
+                if (
+                    isinstance(coefficient, bool)
+                    or not isinstance(coefficient, (int, float))
+                    or not math.isfinite(float(coefficient))
+                    or float(coefficient) < 0.0
+                ):
+                    raise ValueError(f"{name} must be a finite non-negative number")
+            weight_total = float(w_encoder) + float(w_circuit) + float(w_decoder)
+            if not math.isclose(weight_total, 1.0, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(
+                    "w_encoder, w_circuit, and w_decoder must sum to 1, "
+                    f"not {weight_total}"
+                )
         if not 0.0 <= inter_species_parent_rate <= 1.0:
             raise ValueError("inter_species_parent_rate must be in [0, 1]")
 
@@ -225,9 +262,10 @@ class SteadyStateSpeciation(PopulationStrategy):
         self.population_cutoff = population_cutoff
         self.compare = compare
         self.species_threshold = species_threshold
-        self.c_s = float(c_s)
-        self.c_q = float(c_q)
-        self.c_c = float(c_c)
+        self.circuit_distance = circuit_distance
+        self.w_encoder = float(w_encoder)
+        self.w_circuit = float(w_circuit)
+        self.w_decoder = float(w_decoder)
         self.inter_species_parent_rate = inter_species_parent_rate
         self.rng = random.Random(rng_seed)
         self.insertions = 0
@@ -311,9 +349,10 @@ class SteadyStateSpeciation(PopulationStrategy):
                 "max_species_size": self.max_species_size,
                 "population_cutoff": self.population_cutoff,
                 "species_threshold": self.species_threshold,
-                "c_s": self.c_s,
-                "c_q": self.c_q,
-                "c_c": self.c_c,
+                "circuit_distance": self.circuit_distance,
+                "w_encoder": self.w_encoder,
+                "w_circuit": self.w_circuit,
+                "w_decoder": self.w_decoder,
                 "inter_species_parent_rate": self.inter_species_parent_rate,
             }
         }
@@ -638,12 +677,13 @@ class SteadyStateSpeciation(PopulationStrategy):
         start = self.assignment_species % count
         for offset in range(count):
             species = self.species_list[(start + offset) % count]
-            distance = compatibility_distance(
+            distance = euclidean_distance(
                 species.latest_genome,
                 genome,
-                self.c_s,
-                self.c_q,
-                self.c_c,
+                self.circuit_distance,
+                self.w_encoder,
+                self.w_circuit,
+                self.w_decoder,
             )
             if distance <= self.species_threshold:
                 self._join_species(species, genome, start)

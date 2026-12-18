@@ -1,34 +1,23 @@
-"""Three-component speciation compatibility dissimilarity.
+"""Euclidean speciation distance.
 
-``δ = c_s * d_s + c_q * d_q + c_c * d_c``. ``d_s`` is the Jaccard distance of
-enabled-gate innovation sets, ``|I_a △ I_b| / |I_a ∪ I_b|`` (zero when both
-sets are empty), so it lies in ``[0, 1]``. ``d_q`` is the Euclidean length of
-the shortest ``2π`` angle differences over the union of parameterized enabled
-gates, with a missing side compared to zero. ``d_c`` is the Euclidean
-distance between trainable encoder and decoder parameters. Disabled gates do
-not enter. The sum is a compatibility dissimilarity: ``d_q`` and ``d_c`` are
-unbounded, so tests cover identity, symmetry, and each component and do not
-treat the sum as a metric.
+Encoder and decoder are separate Euclidean terms. The circuit term is a
+Euclidean comparison of aligned innovation coordinates: a presence bit per
+gate, and, in the weights vector, stored angles compared on each parameter's
+period plus a presence bit for each parameter-free gate.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
-from typing import Protocol
+from collections.abc import Sequence
+from typing import Literal, Protocol
 
+#: One enabled innovation: angle records ``(name, value, period)``, or ``None``
+#: when the gate has no parameters and contributes a presence bit.
+CircuitCoordinates = dict[int, list[tuple[str, float, float]] | None]
 
-class CompatibleGenome(Protocol):
-    """The genome fields the compatibility distance reads."""
-
-    def get_historical_gate_innovations(self) -> list[int]:
-        """Returns sorted unique innovation IDs of enabled gates."""
-
-    def enabled_gate_parameters(self) -> dict[int, list[float]]:
-        """Returns enabled-gate parameter values keyed by innovation."""
-
-    def classical_parameters(self) -> list[float]:
-        """Returns trainable encoder parameters, then decoder parameters."""
+#: Which circuit vector :func:`euclidean_distance` compares.
+CircuitDistanceMode = Literal["structure", "weights", "both"]
 
 
 def _as_float(value: object, description: str) -> float:
@@ -84,113 +73,13 @@ def _require_coefficient(name: str, value: float) -> None:
         raise ValueError(f"{name} must be a finite non-negative number")
 
 
-def angular_difference(theta_a: float, theta_b: float) -> float:
-    """Returns the shortest wrapped difference of two angles.
-
-    Args:
-        theta_a: The first angle, in radians.
-        theta_b: The second angle, in radians.
-
-    Returns:
-        The difference in ``[0, π]``,
-        ``|((theta_a - theta_b + π) mod 2π) - π|``.
-
-    Raises:
-        ValueError: If either angle is not a finite real number.
-    """
-
-    delta = _as_float(theta_a, "angle") - _as_float(theta_b, "angle")
-    return abs(((delta + math.pi) % (2.0 * math.pi)) - math.pi)
-
-
-def structural_distance(ids_a: Sequence[int], ids_b: Sequence[int]) -> float:
-    """Returns the Jaccard distance of two enabled-innovation sets.
-
-    Args:
-        ids_a: Enabled-gate innovation IDs of the first genome.
-        ids_b: Enabled-gate innovation IDs of the second genome.
-
-    Returns:
-        ``|I_a △ I_b| / |I_a ∪ I_b|``, or ``0`` when both sets are empty.
-        Order and repeated IDs do not matter. The term lies in ``[0, 1]``.
-        Adding one gate to a circuit that already contains the other set
-        scores ``1 / |union|``; a full replacement of equal-size sets scores
-        ``1``.
-    """
-
-    set_a = set(ids_a)
-    set_b = set(ids_b)
-    union = set_a | set_b
-    if not union:
-        return 0.0
-    return len(set_a ^ set_b) / len(union)
-
-
-def quantum_parameter_distance(
-    params_a: Mapping[int, Sequence[float]],
-    params_b: Mapping[int, Sequence[float]],
-    names_a: Mapping[int, Sequence[str]] | None = None,
-    names_b: Mapping[int, Sequence[str]] | None = None,
-) -> float:
-    """Returns the quantum-parameter distance over the union of enabled gates.
-
-    Args:
-        params_a: Parameter values of the first genome, keyed by innovation.
-        params_b: Parameter values of the second genome, keyed by innovation.
-        names_a: Parameter names parallel to ``params_a``. When both name maps
-            are given, an innovation present with angles on both genomes whose
-            names differ is rejected.
-        names_b: Parameter names parallel to ``params_b``.
-
-    Returns:
-        The Euclidean length of the shortest ``2π`` angle differences. An
-        innovation with angles on only one genome is compared to the same
-        number of zeros. Parameter-free gates (empty angle lists, including
-        an innovation missing from one map) contribute zero.
-
-    Raises:
-        ValueError: If an innovation has angles on both genomes but the names
-            or counts differ, or a value is not a finite real number.
-    """
-
-    total = 0.0
-    for innovation in set(params_a) | set(params_b):
-        left = list(params_a[innovation]) if innovation in params_a else []
-        right = list(params_b[innovation]) if innovation in params_b else []
-        if len(left) == 0 and len(right) == 0:
-            continue
-        if len(left) > 0 and len(right) > 0:
-            if names_a is not None and names_b is not None:
-                left_names = list(names_a[innovation])
-                right_names = list(names_b[innovation])
-                if left_names != right_names:
-                    raise ValueError(
-                        f"innovation {innovation} parameter names differ: "
-                        f"{left_names} vs {right_names}"
-                    )
-            if len(left) != len(right):
-                raise ValueError(
-                    f"innovation {innovation} has {len(left)} parameters on one "
-                    f"genome and {len(right)} on the other"
-                )
-            pairs = zip(left, right)
-        elif len(left) > 0:
-            pairs = ((theta, 0.0) for theta in left)
-        else:
-            pairs = ((0.0, theta) for theta in right)
-        for theta_a, theta_b in pairs:
-            total += angular_difference(theta_a, theta_b) ** 2
-    return math.sqrt(total)
-
-
 def classical_parameter_distance(
     weights_a: Sequence[float], weights_b: Sequence[float]
 ) -> float:
     """Returns the Euclidean distance between two classical parameter vectors.
 
     Args:
-        weights_a: Trainable encoder parameters, then decoder parameters, of
-            the first genome.
+        weights_a: One stage's trainable parameters, in a fixed order.
         weights_b: The same coordinates of the second genome.
 
     Returns:
@@ -216,66 +105,258 @@ def classical_parameter_distance(
     return math.sqrt(total)
 
 
-def _parameter_names(genome: object) -> dict[int, list[str]] | None:
-    """Returns enabled-gate parameter names when the genome provides them.
+class EuclideanGenome(Protocol):
+    """The genome fields :func:`euclidean_distance` reads."""
+
+    def enabled_circuit_coordinates(self) -> CircuitCoordinates:
+        """Returns enabled innovations as angle records or a presence marker."""
+
+    def encoder_parameters(self) -> list[float]:
+        """Returns trainable encoder parameters."""
+
+    def decoder_parameters(self) -> list[float]:
+        """Returns trainable decoder parameters."""
+
+
+def _shortest_gap(left: float, right: float, period: float) -> float:
+    """Returns the absolute shortest step between two angles of period ``period``.
 
     Args:
-        genome: A genome that may implement ``enabled_gate_parameter_names``.
+        left: The first angle, in radians.
+        right: The second angle, in radians.
+        period: The parameter's period. Must be a positive finite number.
 
     Returns:
-        The name map, or ``None`` when the genome has no such method.
+        The absolute value of ``W_period(right - left)``, in ``[0, period / 2]``.
+
+    Raises:
+        ValueError: If ``period`` is not a positive finite number, or either
+            angle is not a finite real number.
     """
 
-    method = getattr(genome, "enabled_gate_parameter_names", None)
-    if not callable(method):
-        return None
-    names: dict[int, list[str]] = method()
-    return names
+    if not math.isfinite(period) or period <= 0.0:
+        raise ValueError(f"period {period!r} is not a positive finite number")
+    delta = _as_float(right, "angle") - _as_float(left, "angle")
+    half = period / 2.0
+    wrapped = math.remainder(delta, period)
+    if wrapped == half:
+        wrapped = -half
+    return abs(wrapped)
 
 
-def compatibility_distance(
-    genome_a: CompatibleGenome,
-    genome_b: CompatibleGenome,
-    structure_coefficient: float = 1.0,
-    quantum_coefficient: float = 1.0,
-    classical_coefficient: float = 1.0,
+def _angle_gap_squared(
+    left: list[tuple[str, float, float]],
+    right: list[tuple[str, float, float]],
+    innovation: int,
 ) -> float:
-    """Returns the compatibility dissimilarity of two genomes.
+    """Returns the summed squared shortest steps of one shared parameterized gate.
+
+    Args:
+        left: ``(name, value, period)`` records of the first genome.
+        right: The same records of the second genome.
+        innovation: Innovation number, used in the error message.
+
+    Returns:
+        The sum of squared shortest steps, one per parameter.
+
+    Raises:
+        ValueError: If the names, counts, or periods differ.
+    """
+
+    if len(left) != len(right):
+        raise ValueError(
+            f"innovation {innovation} has {len(left)} parameters on one "
+            f"genome and {len(right)} on the other"
+        )
+    total = 0.0
+    for (left_name, left_value, left_period), (
+        right_name,
+        right_value,
+        right_period,
+    ) in zip(left, right):
+        if left_name != right_name or left_period != right_period:
+            raise ValueError(
+                f"innovation {innovation} parameters differ: "
+                f"{left_name} period {left_period} vs {right_name} period {right_period}"
+            )
+        total += _shortest_gap(left_value, right_value, left_period) ** 2
+    return total
+
+
+def _absent_gap_squared(
+    present: list[tuple[str, float, float]] | None,
+) -> float:
+    """Returns the squared gap when the other genome lacks this innovation.
+
+    Args:
+        present: The present genome's records, or ``None`` for a parameter-free
+            gate.
+
+    Returns:
+        ``1`` for a parameter-free gate. For a parameterized gate, the sum of
+        squared shortest steps from each stored angle to ``0``.
+    """
+
+    if present is None:
+        return 1.0
+    total = 0.0
+    for _name, value, period in present:
+        total += _shortest_gap(value, 0.0, period) ** 2
+    return total
+
+
+def _circuit_squared_gaps(
+    left: CircuitCoordinates, right: CircuitCoordinates
+) -> tuple[float, float]:
+    """Returns the summed squared structure and weight gaps.
+
+    Args:
+        left: Enabled coordinates of the first genome.
+        right: Enabled coordinates of the second genome.
+
+    Returns:
+        ``(structure_squared, weights_squared)``. A gate enabled on both sides
+        adds nothing to the structure sum. A parameter-free gate enabled on
+        only one side adds ``1`` to both sums.
+
+    Raises:
+        ValueError: If the same innovation is parameterized on one genome and
+            parameter-free on the other, or the angle records disagree.
+    """
+
+    structure = 0.0
+    weights = 0.0
+    for innovation in set(left) | set(right):
+        has_left = innovation in left
+        has_right = innovation in right
+        if has_left != has_right:
+            structure += 1.0
+        if has_left and has_right:
+            left_angles = left[innovation]
+            right_angles = right[innovation]
+            if (left_angles is None) != (right_angles is None):
+                raise ValueError(
+                    f"innovation {innovation} is parameterized on one genome "
+                    "and parameter-free on the other"
+                )
+            if left_angles is not None and right_angles is not None:
+                weights += _angle_gap_squared(left_angles, right_angles, innovation)
+            continue
+        present = left[innovation] if has_left else right[innovation]
+        weights += _absent_gap_squared(present)
+    return structure, weights
+
+
+def circuit_vector_distance(
+    left: CircuitCoordinates,
+    right: CircuitCoordinates,
+    mode: CircuitDistanceMode,
+) -> float:
+    """Returns the circuit distance for ``mode``.
+
+    Args:
+        left: Enabled coordinates of the first genome.
+        right: Enabled coordinates of the second genome.
+        mode: ``"structure"``, ``"weights"``, or ``"both"``.
+
+    Returns:
+        ``||S||`` , ``||W||``, or ``sqrt(||S||^2 + ||W||^2)``.
+
+    Raises:
+        ValueError: If ``mode`` is unknown, or the coordinates cannot be aligned.
+    """
+
+    if mode not in ("structure", "weights", "both"):
+        raise ValueError(
+            f"circuit distance {mode!r} is not 'structure', 'weights', or 'both'"
+        )
+    structure, weights = _circuit_squared_gaps(left, right)
+    if mode == "structure":
+        return math.sqrt(structure)
+    if mode == "weights":
+        return math.sqrt(weights)
+    return math.sqrt(structure + weights)
+
+
+def _block_weights(w_encoder: float, w_circuit: float, w_decoder: float) -> None:
+    """Rejects block weights that are not finite, non-negative, and sum to 1.
+
+    Args:
+        w_encoder: Weight on the encoder distance.
+        w_circuit: Weight on the circuit distance.
+        w_decoder: Weight on the decoder distance.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If a weight is not a finite non-negative number, or the
+            three do not sum to 1.
+    """
+
+    _require_coefficient("w_encoder", w_encoder)
+    _require_coefficient("w_circuit", w_circuit)
+    _require_coefficient("w_decoder", w_decoder)
+    total = float(w_encoder) + float(w_circuit) + float(w_decoder)
+    if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
+        raise ValueError(
+            "w_encoder, w_circuit, and w_decoder must sum to 1, " f"not {total}"
+        )
+
+
+def euclidean_distance(
+    genome_a: EuclideanGenome,
+    genome_b: EuclideanGenome,
+    circuit_distance: CircuitDistanceMode = "both",
+    w_encoder: float = 1.0 / 3.0,
+    w_circuit: float = 1.0 / 3.0,
+    w_decoder: float = 1.0 / 3.0,
+) -> float:
+    """Returns the Euclidean distance between two genomes.
+
+    ``structure`` ignores the passed weights and returns the structure
+    distance alone. ``weights`` and ``both`` use
+
+    ``w_encoder * ||E|| + w_circuit * d_circuit + w_decoder * ||D||``
+
+    with the three weights summing to 1.
 
     Args:
         genome_a: The first genome.
         genome_b: The second genome.
-        structure_coefficient: Non-negative finite weight ``c_s`` on ``d_s``.
-        quantum_coefficient: Non-negative finite weight ``c_q`` on ``d_q``.
-        classical_coefficient: Non-negative finite weight ``c_c`` on ``d_c``.
+        circuit_distance: Which circuit vector to compare.
+        w_encoder: Non-negative weight on the encoder distance.
+        w_circuit: Non-negative weight on the circuit distance.
+        w_decoder: Non-negative weight on the decoder distance.
 
     Returns:
-        ``c_s * d_s + c_q * d_q + c_c * d_c``.
+        The distance. For ``structure``, this is ``||S_a - S_b||``.
 
     Raises:
-        ValueError: If a coefficient is not a finite non-negative number, or a
-            component rejects the genomes' parameters.
+        ValueError: If a weight is invalid, the weights do not sum to 1, or a
+            circuit coordinate cannot be compared.
     """
 
-    _require_coefficient("structure_coefficient", structure_coefficient)
-    _require_coefficient("quantum_coefficient", quantum_coefficient)
-    _require_coefficient("classical_coefficient", classical_coefficient)
-    structural = structural_distance(
-        genome_a.get_historical_gate_innovations(),
-        genome_b.get_historical_gate_innovations(),
+    if circuit_distance == "structure":
+        return circuit_vector_distance(
+            genome_a.enabled_circuit_coordinates(),
+            genome_b.enabled_circuit_coordinates(),
+            "structure",
+        )
+    _block_weights(w_encoder, w_circuit, w_decoder)
+    circuit = circuit_vector_distance(
+        genome_a.enabled_circuit_coordinates(),
+        genome_b.enabled_circuit_coordinates(),
+        circuit_distance,
     )
-    quantum = quantum_parameter_distance(
-        genome_a.enabled_gate_parameters(),
-        genome_b.enabled_gate_parameters(),
-        _parameter_names(genome_a),
-        _parameter_names(genome_b),
+    encoder = classical_parameter_distance(
+        genome_a.encoder_parameters(), genome_b.encoder_parameters()
     )
-    classical = classical_parameter_distance(
-        genome_a.classical_parameters(),
-        genome_b.classical_parameters(),
+    decoder = classical_parameter_distance(
+        genome_a.decoder_parameters(), genome_b.decoder_parameters()
     )
     return (
-        float(structure_coefficient) * structural
-        + float(quantum_coefficient) * quantum
-        + float(classical_coefficient) * classical
+        float(w_encoder) * encoder
+        + float(w_circuit) * circuit
+        + float(w_decoder) * decoder
     )

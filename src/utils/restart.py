@@ -311,9 +311,9 @@ def obsolete_speciation_distance(state: RestartState) -> str | None:
     """Returns why a speciation archive cannot be continued, if it cannot.
 
     Archives that recorded ``neat_c1``, ``neat_c2``, or ``neat_c3`` used the
-    excess/disjoint distance. Continuing them would assign later genomes with
-    the three-component compatibility distance, even when ``c_s`` is also
-    present (a mixed record is still treated as obsolete).
+    excess/disjoint distance. Archives that recorded ``c_s``, ``c_q``, or
+    ``c_c`` used the Jaccard compatibility distance. Continuing either would
+    assign later genomes with the Euclidean distance.
 
     Args:
         state: The stopped run's state.
@@ -325,17 +325,27 @@ def obsolete_speciation_distance(state: RestartState) -> str | None:
 
     if state.arguments.get("population_strategy") != "steady_state_speciation":
         return None
-    retired = [
+    neat = [
         name for name in ("neat_c1", "neat_c2", "neat_c3") if name in state.arguments
     ]
-    if not retired:
+    if neat:
+        listed = ", ".join(neat)
+        return (
+            "this run recorded the excess/disjoint speciation distance "
+            f"({listed}). That distance has been replaced, so the run cannot "
+            "be continued. Start a new run instead."
+        )
+    previous = [
+        name for name in ("c_s", "c_q", "c_c") if name in state.arguments
+    ]
+    if not previous:
         return None
-    listed = ", ".join(retired)
+    listed = ", ".join(previous)
     return (
-        "this run recorded the excess/disjoint speciation distance "
-        f"({listed}). That distance has been replaced by the three-component "
-        "compatibility distance (c_s, c_q, c_c), so the run cannot be continued. "
-        "Start a new run instead."
+        "this run recorded the Jaccard compatibility distance "
+        f"({listed}). That distance has been replaced by the Euclidean distance "
+        "(circuit_distance, w_encoder, w_circuit, w_decoder), so the run cannot "
+        "be continued. Start a new run instead."
     )
 
 

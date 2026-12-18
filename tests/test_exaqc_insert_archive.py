@@ -107,20 +107,33 @@ class FakeGenome:
 
         return frozenset((gate, True) for gate in self.gates)
 
-    def enabled_gate_parameters(self) -> dict[int, list[float]]:
-        """Returns no quantum parameters.
+    def enabled_circuit_coordinates(
+        self,
+    ) -> dict[int, list[tuple[str, float, float]] | None]:
+        """Returns each innovation as a parameter-free presence marker.
 
         Returns:
-            An empty mapping, so speciation distance is structural only.
+            ``None`` for every innovation, so the weights vector is presence bits.
         """
 
-        return {}
+        return {
+            innovation: None for innovation in self.get_historical_gate_innovations()
+        }
 
-    def classical_parameters(self) -> list[float]:
-        """Returns no classical parameters.
+    def encoder_parameters(self) -> list[float]:
+        """Returns no encoder parameters.
 
         Returns:
-            An empty list, so the classical term of the distance is zero.
+            An empty list.
+        """
+
+        return []
+
+    def decoder_parameters(self) -> list[float]:
+        """Returns no decoder parameters.
+
+        Returns:
+            An empty list.
         """
 
         return []
@@ -262,9 +275,10 @@ def test_speciation_config_is_recorded_when_the_search_starts() -> None:
         "max_species_size": 8,
         "population_cutoff": 12,
         "species_threshold": 0.4,
-        "c_s": 1.0,
-        "c_q": 1.0,
-        "c_c": 1.0,
+        "circuit_distance": "both",
+        "w_encoder": 1.0 / 3.0,
+        "w_circuit": 1.0 / 3.0,
+        "w_decoder": 1.0 / 3.0,
         "inter_species_parent_rate": 0.2,
     }
 

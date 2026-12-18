@@ -68,9 +68,10 @@ SPECIATION_ARGUMENTS: dict[str, Any] = {
     "max_population_size": 4,
     "max_species_size": 4,
     "species_threshold": 0.6,
-    "c_s": 1.0,
-    "c_q": 1.0,
-    "c_c": 1.0,
+    "circuit_distance": "both",
+    "w_encoder": 1.0 / 3.0,
+    "w_circuit": 1.0 / 3.0,
+    "w_decoder": 1.0 / 3.0,
     "inter_species_parent_rate": 0.1,
     "number_genomes": 6,
     "out_dir": "recorded/by/the/run",
@@ -660,6 +661,62 @@ def test_a_mixed_neat_and_compatibility_archive_cannot_be_continued(
         raise SystemExit(message)
 
     with pytest.raises(SystemExit, match="excess/disjoint"):
+        restart.prepare(
+            Namespace(
+                out_dir=str(run_dir),
+                restart="require",
+                number_genomes=2,
+                overwrite_archive=False,
+                force_restart=True,
+            ),
+            fail,
+        )
+
+
+def test_a_jaccard_speciation_archive_cannot_be_continued(tmp_path) -> None:
+    """Recording ``c_s`` refuses restart under the Euclidean distance.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    run_dir = tmp_path / "jaccard-speciation"
+    recorded = {
+        "population_strategy": "steady_state_speciation",
+        "max_population_size": 4,
+        "species_threshold": 0.6,
+        "c_s": 1.0,
+        "c_q": 1.0,
+        "c_c": 1.0,
+        "number_genomes": 2,
+        "out_dir": str(run_dir),
+    }
+    archive = GenomeArchive.create(str(run_dir), arguments=recorded)
+    try:
+        archive.add_genome(
+            FakeGenome(
+                1,
+                fitness={},
+                gates=[{"innovation_number": 1, "enabled": True}],
+            ),
+            insertion=1,
+        )
+    finally:
+        archive.close()
+
+    def fail(message: str) -> None:
+        """Stops ``prepare`` with ``message``.
+
+        Args:
+            message: The explanation ``prepare`` refused with.
+
+        Raises:
+            SystemExit: Always, carrying ``message``.
+        """
+
+        raise SystemExit(message)
+
+    with pytest.raises(SystemExit, match="Jaccard"):
         restart.prepare(
             Namespace(
                 out_dir=str(run_dir),

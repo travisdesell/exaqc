@@ -4,7 +4,7 @@
 #
 #   sbatch scripts/exaqc_speciation_rl_job.sh \
 #       <env> <input_qubits> <output_qubits> <run_name> \
-#       <max_population_size> <species_threshold> <c_s> <c_q> <c_c> \
+#       <max_population_size> <species_threshold> <w_encoder> <w_circuit> <w_decoder> \
 #       [inter_species_parent_rate]
 #
 # <run_name> names both the Slurm job and its archive directory, and is built by
@@ -74,8 +74,8 @@ NUMBER_GENOMES=${NUMBER_GENOMES:-10000}
 EVAL_SEED=${EVAL_SEED-1000}
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
 
-if [ $# -lt 9 ] || [ $# -gt 10 ]; then
-    echo "usage: $0 <env> <input_qubits> <output_qubits> <run_name> <max_population_size> <species_threshold> <c_s> <c_q> <c_c> [inter_species_parent_rate]" >&2
+if [ $# -lt 10 ] || [ $# -gt 11 ]; then
+    echo "usage: $0 <env> <input_qubits> <output_qubits> <run_name> <max_population_size> <species_threshold> <w_encoder> <w_circuit> <w_decoder> <circuit_distance> [inter_species_parent_rate]" >&2
     exit 2
 fi
 
@@ -85,10 +85,11 @@ OUTPUT_QUBITS=$3
 RUN_NAME=$4
 MAX_POPULATION_SIZE=$5
 SPECIES_THRESHOLD=$6
-C_S=$7
-C_Q=$8
-C_C=$9
-INTER_SPECIES_PARENT_RATE=${10:-0.1}
+W_ENCODER=$7
+W_CIRCUIT=$8
+W_DECODER=$9
+CIRCUIT_DISTANCE=${10}
+INTER_SPECIES_PARENT_RATE=${11:-0.1}
 
 OUT_DIR="${ARCHIVE_DIR}/${RUN_NAME}"
 
@@ -103,7 +104,7 @@ if [ "$MAX_SPECIES_SIZE" -gt "$MAX_POPULATION_SIZE" ]; then
     exit 2
 fi
 
-log "received ${RUN_NAME}: env=${ENVIRONMENT} qubits=${INPUT_QUBITS}/${OUTPUT_QUBITS} P=${MAX_POPULATION_SIZE} S=${MAX_SPECIES_SIZE} T=${SPECIES_THRESHOLD} c_s=${C_S} c_q=${C_Q} c_c=${C_C} inter=${INTER_SPECIES_PARENT_RATE}"
+log "received ${RUN_NAME}: env=${ENVIRONMENT} qubits=${INPUT_QUBITS}/${OUTPUT_QUBITS} P=${MAX_POPULATION_SIZE} S=${MAX_SPECIES_SIZE} T=${SPECIES_THRESHOLD} circuit=${CIRCUIT_DISTANCE} w_encoder=${W_ENCODER} w_circuit=${W_CIRCUIT} w_decoder=${W_DECODER} inter=${INTER_SPECIES_PARENT_RATE}"
 log "archive ${OUT_DIR}"
 
 HEALTHY_REWARD_ARGUMENTS=()
@@ -221,9 +222,10 @@ COMMAND=(
     --max_species_size "$MAX_SPECIES_SIZE"
     ${POPULATION_CUTOFF_ARGUMENTS[@]+"${POPULATION_CUTOFF_ARGUMENTS[@]}"}
     --species_threshold "$SPECIES_THRESHOLD"
-    --c_s "$C_S"
-    --c_q "$C_Q"
-    --c_c "$C_C"
+    --circuit_distance "$CIRCUIT_DISTANCE"
+    --w_encoder "$W_ENCODER"
+    --w_circuit "$W_CIRCUIT"
+    --w_decoder "$W_DECODER"
     --inter_species_parent_rate "$INTER_SPECIES_PARENT_RATE"
 )
 
