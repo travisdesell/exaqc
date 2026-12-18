@@ -1,20 +1,21 @@
 """Speciation as a third EXAQC population strategy.
 
-Species membership is decided at insertion by the three-component compatibility
-distance (join iff that distance is at most the threshold). The distance sums
-weighted structural, quantum-angle, and classical encoder/decoder terms.
-Disabled gates are ignored. Duplicate identity matches steady state and
-islands: two genomes with the same enabled innovation IDs compete for one
-slot (better fitness wins) before the distance is consulted. Species are
-examined in cyclic order from a rotating assignment cursor. A species that is
-already at ``max_species_size`` still accepts a join, then drops its worst
-member; the number of species is not capped. Parents are drawn by choosing
-a focal species uniformly from those eligible for the operator (any non-empty
-species for mutation and inter-species crossover; a species with at least the
-requested parent count for intra-species crossover), with a small inter-species
-rate. Global capacity is
-``max_population_size`` (existing eviction policy). This strategy does not
-subclass or modify islands.
+Species membership is decided at insertion by the Euclidean distance (join iff
+that distance is at most the threshold). The distance is a weighted sum of the
+encoder, the circuit, and the decoder. The circuit term is presence bits,
+per-parameter angle gaps, or both, selected by ``circuit_distance``. A
+``structure`` circuit ignores the encoder and decoder weights. Disabled gates
+are ignored. Duplicate identity matches steady state and islands: two genomes
+with the same enabled innovation IDs compete for one slot (better fitness
+wins) before the distance is consulted. Species are examined in cyclic order
+from a rotating assignment cursor. A species that is already at
+``max_species_size`` still accepts a join, then drops its worst member; the
+number of species is not capped. Parents are drawn by choosing a focal species
+uniformly from those eligible for the operator (any non-empty species for
+mutation and inter-species crossover; a species with at least the requested
+parent count for intra-species crossover), with a small inter-species rate.
+Global capacity is ``max_population_size`` (existing eviction policy). This
+strategy does not subclass or modify islands.
 """
 
 from __future__ import annotations
