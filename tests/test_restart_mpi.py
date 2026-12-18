@@ -21,7 +21,9 @@ its number instead of training it, so a run takes seconds.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -39,7 +41,11 @@ RANKS = 2
 
 #: How long a single run may take before the test gives up on it. A run that
 #: hangs (workers never told to stop) fails here rather than stalling the suite.
-TIMEOUT_SECONDS = 180
+#: Runs take a few seconds, so this leaves a slow CI machine plenty of room.
+TIMEOUT_SECONDS = 60
+
+#: How long a run that timed out is given to stop its ranks once asked to.
+STOP_SECONDS = 20
 
 #: The launcher arguments that were found to work, or why none did; filled in by
 #: :func:`mpiexec_command` the first time it is asked.
@@ -129,40 +135,71 @@ def run_search(
 
     Returns:
         The finished process, with its output captured.
+
+    Raises:
+        Failed: (via :func:`pytest.fail`) When the run does not finish within
+            :data:`TIMEOUT_SECONDS`. The run is stopped first, ranks included,
+            and the failure carries whatever it printed, so the reason it hung
+            shows in the failure.
     """
 
-    return subprocess.run(
-        [
-            *mpiexec_command(),
-            "-n",
-            str(RANKS),
-            sys.executable,
-            "-m",
-            "tests.mpi_restart_driver",
-            "--mutation_strategy",
-            "uniform",
-            "1",
-            "2",
-            "--parent_strategy",
-            "uniform",
-            "2",
-            "3",
-            # the strategy flags above take any number of values, so a flag that
-            # takes exactly one has to end the list before the sub-command
-            *extra,
-            "--out_dir",
-            str(out_dir),
-            "--number_genomes",
-            str(number_genomes),
-            "steady_state",
-            "--max_population_size",
-            "4",
-        ],
-        capture_output=True,
+    command = [
+        *mpiexec_command(),
+        "-n",
+        str(RANKS),
+        sys.executable,
+        "-m",
+        "tests.mpi_restart_driver",
+        "--mutation_strategy",
+        "uniform",
+        "1",
+        "2",
+        "--parent_strategy",
+        "uniform",
+        "2",
+        "3",
+        # the strategy flags above take any number of values, so a flag that
+        # takes exactly one has to end the list before the sub-command
+        *extra,
+        "--out_dir",
+        str(out_dir),
+        "--number_genomes",
+        str(number_genomes),
+        "steady_state",
+        "--max_population_size",
+        "4",
+    ]
+
+    # A hung run is stopped with SIGTERM, which the launcher passes on to its
+    # ranks (they need not share its process group) before flushing what they
+    # printed; SIGKILL would end only the launcher, leaving the ranks running.
+    # Its own session lets a launcher that ignores SIGTERM be killed with
+    # whatever else is in its group.
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=TIMEOUT_SECONDS,
         cwd=Path(__file__).resolve().parent.parent,
-    )
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                stdout, stderr = process.communicate(timeout=STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                stdout, stderr = process.communicate()
+            pytest.fail(
+                f"the run did not finish within {TIMEOUT_SECONDS} seconds\n"
+                f"command: {' '.join(command)}\n"
+                f"stdout: {stdout.strip()!r}\n"
+                f"stderr: {stderr.strip()!r}"
+            )
+
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def assert_ran(finished: subprocess.CompletedProcess[str]) -> None:
