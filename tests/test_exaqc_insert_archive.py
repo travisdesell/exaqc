@@ -235,7 +235,6 @@ def test_run_info_is_recorded_when_the_search_starts() -> None:
         "insertion": 0,
         "island": None,
         "species": None,
-        "learned_checkpoint": None,
     }
     assert search.initial_genome.metadata["insert_type"] == "seed"
 
@@ -340,14 +339,12 @@ def test_inserted_genomes_are_archived_in_insertion_order() -> None:
             insertion=1,
             island=None,
             species=None,
-            learned_checkpoint=None,
         ),
         call(
             genomes[1],
             insertion=2,
             island=None,
             species=None,
-            learned_checkpoint=None,
         ),
     ]
     assert [

@@ -67,7 +67,6 @@ def load_genome(
     json_path: str | None = None,
     archive: str | None = None,
     genome_number: int | None = None,
-    learned_checkpoint: bool = False,
 ) -> CircuitGenome:
     """Loads and initializes a saved circuit genome.
 
@@ -78,8 +77,6 @@ def load_genome(
         archive: A run's ``genomes.sqlar`` archive, or the run directory holding
             it.
         genome_number: The genome to load from ``archive``.
-        learned_checkpoint: When True, load the Baldwinian trained phenotype
-            from the archive instead of the heritable genome.
 
     Returns:
         The reconstructed :class:`CircuitGenome` with its ``hybrid_model``
@@ -91,9 +88,7 @@ def load_genome(
         OSError: If the file or archive cannot be read.
     """
 
-    serialized = load_genome_dict(
-        json_path, archive, genome_number, learned_checkpoint=learned_checkpoint
-    )
+    serialized = load_genome_dict(json_path, archive, genome_number)
 
     genome = CircuitGenome.from_dict(serialized)
     genome.initialize_model()
@@ -433,7 +428,6 @@ def main() -> None:
             args.genome_json,
             args.archive,
             args.genome_number,
-            learned_checkpoint=args.learned_checkpoint,
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))

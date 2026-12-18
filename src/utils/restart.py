@@ -356,8 +356,7 @@ def restart_arguments(
 
     The archive is authoritative, so the search continues exactly as configured;
     only :data:`OVERRIDABLE_ARGUMENTS` are taken from this invocation, and any
-    argument new since the run started keeps the value given here. An archive
-    with no ``inheritance_mode`` is continued as ``lamarckian``.
+    argument new since the run started keeps the value given here.
 
     Args:
         state: The stopped run's state.
@@ -369,11 +368,6 @@ def restart_arguments(
     """
 
     values = dict(state.arguments)
-    # Archives written before inheritance modes existed are Lamarckian. Do not
-    # let a new invocation's flag replace that, the way a genuinely new
-    # argument would: changing mode is a different experiment.
-    if "inheritance_mode" not in values:
-        values["inheritance_mode"] = "lamarckian"
     # Archives written before --max_species_size follow global capacity. A
     # later default (or an explicit cap on this command) must not shrink them.
     if (
@@ -418,10 +412,6 @@ def differing_arguments(
         and name in given
         and given[name] != recorded
     }
-    if "inheritance_mode" in given and "inheritance_mode" not in state.arguments:
-        given_mode = given["inheritance_mode"]
-        if given_mode != "lamarckian":
-            differences["inheritance_mode"] = ("lamarckian", given_mode)
     return differences
 
 

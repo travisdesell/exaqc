@@ -179,7 +179,6 @@ scripts of their own (see
 | `CIRCUIT_DISTANCE` | `both` | `--circuit_distance`: `structure`, `weights`, or `both` (`steady_state_speciation` only) |
 | `W_ENCODER` / `W_CIRCUIT` / `W_DECODER` | `1/3` / `1/3` / `1/3` | `--w_encoder` / `--w_circuit` / `--w_decoder` (`steady_state_speciation` only; each `>= 0`, and they must sum to 1 unless `CIRCUIT_DISTANCE` is `structure`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (`steady_state_speciation` only; in `[0, 1]`) |
-| `INHERITANCE_MODE` | `lamarckian` | `--inheritance_mode`: `lamarckian` or `baldwinian` |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only` gates, as one quoted value |
 | `BASE_DIR` | `./exaqc_runs` | Directory the default `OUT_DIR` is created in |
 | `OUT_DIR` | `<BASE_DIR>/<dataset, teacher or env>_<topology>_i<n_islands>`, `..._steady_state_p<max_population_size>`, or `..._speciation_p<max_population_size>_t<species_threshold>` | `--out_dir` |
@@ -273,25 +272,9 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 | `--exponential_crossover_rate` | `0.1` | Fraction of children made by depth-spliced crossover |
 | `--number_genomes` | `1000` | Total genomes to evaluate before stopping |
 | `--timing_report_every` | `1000` | Insertions between the MPI master's timing reports; `0` keeps only the final report |
-| `--inheritance_mode` | `lamarckian` | `lamarckian` keeps trained weights for reproduction; `baldwinian` keeps birth weights and stores the trained copy separately |
 
 The three crossover rates must sum to at most `1.0`; the remainder is the
 mutation rate. With the defaults, 70% of children come from mutation.
-
-**Inheritance.** `--inheritance_mode lamarckian` (the default) is the behavior
-existing runs already have: training writes its best weights onto the genome,
-and mutation and crossover copy those weights. `baldwinian` trains an
-independent copy, keeps that copy's fitness for selection, and leaves the
-child's birth weights in the population for reproduction. The trained copy is
-stored in the same archive as `learned/genome_<n>.json`. `evaluate`,
-`refine_genome` and `visualize_rl` load the archived genome (birth weights, for
-a Baldwinian run) unless `--learned_checkpoint` is set, which reads that trained
-copy and requires `--archive`. A restart keeps the mode the run recorded; an
-archive written before the flag existed continues as `lamarckian`. Speciation's
-compatibility distance uses the weights the population retained, so the mode
-also changes which parameters species are assigned from. Duplicate elimination
-still ignores parameter values and matches gate history only, so two different
-birth initializations of the same history can still collapse to one genome.
 
 **Checking that the master keeps up.** Under MPI, one master process generates
 and inserts every genome, so with many workers or fast evaluations (e.g.
@@ -434,8 +417,7 @@ or starts its own. Before that distance is consulted, speciation applies the
 same duplicate rule as steady state and islands: two genomes with the same
 **enabled** innovation IDs compete for one slot (better fitness replaces the
 resident; worse is discarded). Disabled genes do not affect that check. The
-distance is taken from the parameters the population retained: learned weights
-under `lamarckian`, birth weights under `baldwinian`.
+distance uses the genome's parameters after training.
 Parents are drawn by choosing a focal species uniformly from the live
 species eligible for the operator: any non-empty species for mutation and
 for inter-species crossover, and a species with at least the requested parent
@@ -797,8 +779,7 @@ initializing. Only `--number_genomes` and the flags saying where and how
 this process runs (`--out_dir`, `--shared_file_system`, `--device`,
 `--logging_level`, `--timing_report_every`) may differ; any other changed argument is refused, naming
 what differs, unless `--force_restart` says to continue the run as it was
-configured. That includes `--inheritance_mode`. An archive that does not record
-one is continued as `lamarckian`. The random number generators' state is not recorded, so a restarted
+configured. The random number generators' state is not recorded, so a restarted
 run continues the search rather than reproducing the run that would have
 happened.
 
@@ -1274,7 +1255,6 @@ The stored hyperparameters are reused unchanged unless overridden.
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
-| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--set KEY=VALUE` | — | Override a stored hyperparameter; repeatable |
 | `--out_dir` | `artifacts` | Where the refined genome and diagram are written |
 | `--save_circuit` | on | Also write the architecture diagram |
@@ -1305,7 +1285,6 @@ python3 -m src.examples.evaluate --archive ./artifacts/mnist --genome_number 42 
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | Genome JSON |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
-| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--dataset` | *required* | `mnist`, `fashion_mnist`, `cifar10` |
 | `--data_dir` | `data` | Dataset location |
 | `--batch_size` | `32` | Evaluation batch size |
@@ -1329,7 +1308,6 @@ python3 -m src.examples.visualize_rl --archive ./artifacts/cartpole --genome_num
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON from the RL entry point, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
-| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--env` | from the genome | Override the environment |
 | `--episodes` | `3` | Episodes to play |
 | `--eval_policy` | `match` | Regime to roll out under: `match` replays the one the genome was scored under, or force `greedy` / `stochastic` |
@@ -1409,16 +1387,7 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   table: its diagram, training plot, fitness, gates,
   parents, children, ancestry graph and ready-to-run `refine_genome` /
   `visualize_rl` / `evaluate` commands, with a **Download JSON** button for the
-  genome the population kept. A Baldwinian run also offers **Download learned
-  checkpoint**: that file is the trained phenotype (`learned/genome_<n>.json`),
-  and the diagram and training plot are drawn from it so they match the recorded
-  fitness. The default JSON is the birth genome. `evaluate` and `visualize_rl`
-  commands then pass `--learned_checkpoint`; `refine_genome` stays on the birth
-  genome, with a second command that refines the checkpoint. The run header
-  shows the inheritance mode. Lamarckian runs have no separate checkpoint; the
-  archived genome is already the trained one. An archive that does not record a
-  mode is shown as `lamarckian`. Speciation distance uses the retained genome
-  (learned weights under `lamarckian`, birth weights under `baldwinian`). A **Metrics** tab lists whatever the genome recorded while
+  genome the population kept. A **Metrics** tab lists whatever the genome recorded while
   training, one table per series: per-epoch training and validation metrics for
   classification and teacher genomes, per-episode training and evaluation
   metrics for reinforcement learning. Nothing is hard-coded per task — nested

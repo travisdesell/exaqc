@@ -28,7 +28,6 @@ from src.evolution.mutation import (
     reorder_gate,
     qubit_swap,
 )
-from src.evolution.learning_inheritance import require_inheritance_mode
 from src.evolution.objective import Objective, evaluate_genome
 from src.evolution.population_strategy import PopulationStrategy
 from src.utils.genome_archive import GenomeArchive
@@ -74,8 +73,7 @@ class EXAQC:
             None. Mutates ``parser`` by adding ``--mutation_strategy``/``-ms``,
             ``--parent_strategy``/``-ps``, ``--binary_crossover_rate``,
             ``--n_ary_crossover_rate``, ``--exponential_crossover_rate``,
-            ``--number_genomes``, ``--timing_report_every`` and
-            ``--inheritance_mode``. Where the run's
+            ``--number_genomes`` and ``--timing_report_every``. Where the run's
             outputs are written
             (``--out_dir``, ``--shared_file_system``) is added by
             :meth:`GenomeArchive.initialize_parser`.
@@ -147,18 +145,6 @@ class EXAQC:
             ),
         )
 
-        parser.add_argument(
-            "--inheritance_mode",
-            choices=("lamarckian", "baldwinian"),
-            default="lamarckian",
-            help=(
-                "What offspring inherit. 'lamarckian' (the default) keeps the weights "
-                "training found. 'baldwinian' trains a copy, selects on that learned "
-                "fitness, and keeps the child's birth weights for reproduction. The "
-                "learned weights are stored separately as learned/genome_<n>.json."
-            ),
-        )
-
     def __init__(
         self,
         gate_specifications: GateSpecifications,
@@ -180,7 +166,6 @@ class EXAQC:
         task_target: str | None = None,
         archive: GenomeArchive | None = None,
         restarting: bool = False,
-        inheritance_mode: str = "lamarckian",
     ) -> None:
         """
         Creates an instance of Evolutionary Exploration of Augmenting Quantum Circuits given a
@@ -241,24 +226,16 @@ class EXAQC:
                 holds (see :mod:`src.utils.restart`). A restart leaves what
                 that run recorded about itself -- its command line, start time
                 and configuration -- as it is, and records itself separately.
-            inheritance_mode: ``lamarckian`` (the default) trains each genome in
-                place. ``baldwinian`` trains a clone and retains birth parameters
-                for reproduction.
 
         Returns:
             None. Sets the search's configuration and state, including
             ``insert_timer``, which accumulates how long each part of
             :meth:`insert_genome` takes.
-
-        Raises:
-            ValueError: If ``inheritance_mode`` is not ``lamarckian`` or
-                ``baldwinian``.
         """
 
         self.gate_specifications = gate_specifications
         self.population = population
         self.objective = objective
-        self.inheritance_mode = require_inheritance_mode(inheritance_mode)
         self.hyperparameters = hyperparameters
         # The quantum backend (qiskit/pennylane) is a property of the gate set,
         # so it is taken from there rather than passed separately, and stamped
@@ -376,10 +353,6 @@ class EXAQC:
                 # whatever the population strategy records about itself, such as
                 # how an island search's islands are connected
                 **self.population.run_info(),
-                inheritance={
-                    "mode": self.inheritance_mode,
-                    "species_distance": "retained_genome",
-                },
             )
             # Stub-archive the unevaluated seed so genealogy / parent links that
             # point at it resolve. It is not inserted into the population and
@@ -390,7 +363,6 @@ class EXAQC:
                 insertion=0,
                 island=None,
                 species=None,
-                learned_checkpoint=None,
             )
 
     def validate_mutation_strategy(self, mutation_strategy: list[str]):
@@ -882,11 +854,7 @@ class EXAQC:
 
             return self.record_generation(child)
 
-    def insert_genome(
-        self,
-        genome: CircuitGenome,
-        learned_checkpoint: dict[str, Any] | None = None,
-    ) -> None:
+    def insert_genome(self, genome: CircuitGenome) -> None:
         """Inserts an evaluated genome into the population and records it.
 
         This is the single insertion path for both serial and MPI runs. Once the
@@ -900,9 +868,6 @@ class EXAQC:
 
         Args:
             genome: The evaluated genome to insert.
-            learned_checkpoint: The trained phenotype for a Baldwinian evaluation,
-                stored beside the heritable genome. ``None`` for Lamarckian
-                evaluation, which keeps the learned weights on ``genome``.
 
         Returns:
             None. Stamps the genome's ``timing["inserted_at"]``, updates the
@@ -940,7 +905,6 @@ class EXAQC:
                 insertion=self.inserted_genomes,
                 island=genome.metadata.get("island_id"),
                 species=genome.metadata.get("species_id"),
-                learned_checkpoint=learned_checkpoint,
             )
             for genome_number, reason, lost_to in removed:
                 self.archive.mark_no_longer_retained(
@@ -1022,10 +986,8 @@ class EXAQC:
                 time.perf_counter() - started
             )
             # records how long the evaluation took and where it ran, as a worker does
-            learned_checkpoint = evaluate_genome(
-                self.objective, child, inheritance_mode=self.inheritance_mode
-            )
+            evaluate_genome(self.objective, child)
             # use the same insertion path as the MPI master so serial and
             # distributed runs behave identically (passes current_genome_number
             # and updates the genome-insertion tracking).
-            self.insert_genome(child, learned_checkpoint=learned_checkpoint)
+            self.insert_genome(child)

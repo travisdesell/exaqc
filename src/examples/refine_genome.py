@@ -76,7 +76,6 @@ def load_genome(
     json_path: str | None = None,
     archive: str | None = None,
     genome_number: int | None = None,
-    learned_checkpoint: bool = False,
 ) -> CircuitGenome:
     """Loads a genome saved by the search, from a JSON file or a run's archive.
 
@@ -87,8 +86,6 @@ def load_genome(
         archive: A run's ``genomes.sqlar`` archive, or the run directory holding
             it.
         genome_number: The genome to load from ``archive``.
-        learned_checkpoint: When True, load the Baldwinian trained phenotype
-            from the archive instead of the heritable genome.
 
     Returns:
         The deserialized :class:`CircuitGenome`.
@@ -104,9 +101,7 @@ def load_genome(
     source = (
         json_path if json_path is not None else f"genome {genome_number} in {archive}"
     )
-    serialized = load_genome_dict(
-        json_path, archive, genome_number, learned_checkpoint=learned_checkpoint
-    )
+    serialized = load_genome_dict(json_path, archive, genome_number)
 
     if not isinstance(serialized, dict) or "gates" not in serialized:
         raise ValueError(
@@ -435,7 +430,6 @@ def main() -> None:
             args.genome_json,
             args.archive,
             args.genome_number,
-            learned_checkpoint=args.learned_checkpoint,
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))

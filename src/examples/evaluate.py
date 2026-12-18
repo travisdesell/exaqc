@@ -60,7 +60,6 @@ def main() -> None:
             args.genome_json,
             args.archive,
             args.genome_number,
-            learned_checkpoint=args.learned_checkpoint,
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
