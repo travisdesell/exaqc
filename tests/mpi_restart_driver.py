@@ -24,7 +24,7 @@ from src.circuits.encoder import initialize_encoder
 from src.circuits.gate_specifications import GateSpecifications
 from src.utils import restart
 from src.evolution.exaqc import EXAQC
-from src.evolution.master_worker import run_evolution
+from src.evolution.master_worker import abort_job_on_uncaught_exception, run_evolution
 from src.evolution.population_strategy import PopulationStrategy
 from src.utils.genome_archive import GenomeArchive
 
@@ -84,6 +84,9 @@ def main(argv: list[str] | None = None) -> None:
     Returns:
         None. Writes the run's archive under ``--out_dir``.
     """
+
+    # as the entry points do: an error on one rank ends the job
+    abort_job_on_uncaught_exception()
 
     parser = build_parser()
     args = parser.parse_args(argv)
