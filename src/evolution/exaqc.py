@@ -336,7 +336,7 @@ class EXAQC:
                 command_line=" ".join(sys.argv),
                 start_time=time.time(),
                 # the empty circuit the initial genomes are mutated from; it is
-                # never evaluated, so it is never stored in the archive
+                # never evaluated, but is stub-archived so parent links resolve
                 seed_genome_number=self.initial_genome.genome_number,
                 # how operators were drawn, so the rates a run's genomes record
                 # can be compared against what the search was configured to do
@@ -353,6 +353,16 @@ class EXAQC:
                 # whatever the population strategy records about itself, such as
                 # how an island search's islands are connected
                 **self.population.run_info(),
+            )
+            # Stub-archive the unevaluated seed so genealogy / parent links that
+            # point at it resolve. It is not inserted into the population and
+            # does not count toward number_genomes.
+            self.initial_genome.metadata["insert_type"] = "seed"
+            self.archive.add_genome(
+                self.initial_genome,
+                insertion=0,
+                island=None,
+                species=None,
             )
 
     def validate_mutation_strategy(self, mutation_strategy: list[str]):
@@ -690,7 +700,9 @@ class EXAQC:
             child = None
             valid = False
             while not valid:
-                metadata = {}
+                # Breeding mode for the archive/dashboard: init children are
+                # mutated from the unevaluated seed (same field crossover paths use).
+                metadata = {"crossover_type": "mutation"}
                 child = self.mutate(self.initial_genome, metadata, mutation_count)
 
                 valid = child.is_valid()
@@ -871,6 +883,11 @@ class EXAQC:
             recorded = self.population.insert_genome(
                 genome, current_genome_number=self.genome_number
             )
+            removed = (
+                self.population.take_removed()
+                if hasattr(self.population, "take_removed")
+                else []
+            )
         self.inserted_genomes += 1
 
         if recorded is False:
@@ -887,7 +904,12 @@ class EXAQC:
                 genome,
                 insertion=self.inserted_genomes,
                 island=genome.metadata.get("island_id"),
+                species=genome.metadata.get("species_id"),
             )
+            for genome_number, reason, lost_to in removed:
+                self.archive.mark_no_longer_retained(
+                    genome_number, reason, lost_to
+                )
 
         with self.insert_timer.time("population_events"):
             self.archive.record_population(
@@ -945,7 +967,8 @@ class EXAQC:
 
         Genomes are counted as they are evaluated, as the MPI master counts
         them, so the seed genome the search starts from (which uses up genome
-        number 1 but is never evaluated) does not count towards the total.
+        number 1, is stub-archived, but is never evaluated) does not count
+        towards the total.
 
         Args:
             number_genomes: how many genomes to generate, evaluate and insert.

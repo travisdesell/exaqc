@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import math
 import os
 import json
 
@@ -50,6 +51,60 @@ QUANTUM_OUTPUT_MODES = ["probs", "expval"]
 #: batch an identical output (and therefore wrong losses and gradients). Naming
 #: the register to match keeps the supported per-sample path.
 QISKIT_CLASSICAL_REGISTER_NAME = "meas"
+
+
+def _gate_parameter_float(value: object) -> float:
+    """Returns a stored gate parameter as a finite float.
+
+    Args:
+        value: A gate parameter, a real number or a scalar tensor.
+
+    Returns:
+        ``value`` as a finite float.
+
+    Raises:
+        ValueError: If ``value`` is not a finite real number.
+    """
+
+    if isinstance(value, bool):
+        raise ValueError(f"gate parameter {value!r} is not a real number")
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        detach = getattr(value, "detach", None)
+        if not callable(detach):
+            raise ValueError(f"gate parameter {value!r} is not a real number")
+        tensor = detach()
+        numel = getattr(tensor, "numel", None)
+        if not callable(numel) or numel() != 1:
+            raise ValueError(f"gate parameter {value!r} is not a real number")
+        number = float(tensor.reshape(-1)[0].item())
+    if not math.isfinite(number):
+        raise ValueError(f"gate parameter {value!r} is not a finite real number")
+    return number
+
+
+def _trainable_parameter_values(stage: object) -> list[float]:
+    """Flattens a stage's trainable parameters in module order.
+
+    Args:
+        stage: An encoder or decoder. ``None`` and non-modules contribute
+            nothing.
+
+    Returns:
+        The stage's ``requires_grad`` parameters as a flat list of floats,
+        weights and biases included and buffers excluded.
+    """
+
+    if not isinstance(stage, torch.nn.Module):
+        return []
+    values: list[float] = []
+    for parameter in stage.parameters():
+        if not bool(parameter.requires_grad):
+            continue
+        flat = parameter.detach().reshape(-1)
+        values.extend(float(item) for item in flat.tolist())
+    return values
 
 
 class CircuitGenome:
@@ -268,6 +323,12 @@ class CircuitGenome:
         self.dropout_gate_innovations: set[int] = set()
         self.dropout_qubits: set[tuple[str, int]] = set()
 
+        # Classical stages are attached later (mutation / crossover / from_dict).
+        # Always present so serialization and distance can treat a pure quantum
+        # or unevaluated seed genome as encoder=decoder=None.
+        self.encoder = None
+        self.decoder = None
+
     def n_quantum_inputs(self) -> int:
         """
         Used to specify how many values the quantum circuit expects so
@@ -373,6 +434,108 @@ class CircuitGenome:
         gates = [gate.innovation_number for gate in self.gates if gate.enabled]
         gates.sort()
         return gates
+
+    def get_historical_gate_innovations(self) -> list[int]:
+        """Returns sorted unique innovation IDs of enabled gates.
+
+        Speciation distance uses this set, so disabled gates are left out.
+        Population duplicate identity uses :meth:`has_same_gates` (enabled
+        innovation IDs only), matching steady state, islands, and speciation.
+
+        Returns:
+            Sorted unique innovation numbers over enabled gates in ``self.gates``.
+        """
+
+        return sorted({gate.innovation_number for gate in self.gates if gate.enabled})
+
+    def get_historical_gate_signature(self) -> frozenset[tuple[int, bool]]:
+        """Returns ``(innovation_number, enabled)`` pairs for every gate record.
+
+        Kept for analysis of full gene history. Population strategies do not
+        use this for duplicate identity; they use :meth:`has_same_gates`. If
+        the same innovation appears enabled and disabled, both pairs are kept.
+
+        Returns:
+            A frozenset of innovation/enable pairs over ``self.gates``.
+        """
+
+        return frozenset((gate.innovation_number, gate.enabled) for gate in self.gates)
+
+    def _shallowest_enabled_gates(self) -> dict[int, Gate]:
+        """Returns the shallowest enabled gate for each innovation number.
+
+        Returns:
+            A mapping from innovation number to the enabled gate of smallest
+            depth. Equal depths keep the earlier gate in ``self.gates``.
+        """
+
+        shallowest: dict[int, Gate] = {}
+        for gate in self.gates:
+            if not gate.enabled:
+                continue
+            current = shallowest.get(gate.innovation_number)
+            if current is None or gate.depth < current.depth:
+                shallowest[gate.innovation_number] = gate
+        return shallowest
+
+    def encoder_parameters(self) -> list[float]:
+        """Returns the trainable encoder parameters in module order.
+
+        A missing encoder, or one that is not a ``torch.nn.Module``,
+        contributes nothing. Buffers are excluded.
+
+        Returns:
+            A flat list of finite floats. Empty when the encoder is not trainable.
+        """
+
+        return _trainable_parameter_values(getattr(self, "encoder", None))
+
+    def decoder_parameters(self) -> list[float]:
+        """Returns the trainable decoder parameters in module order.
+
+        A missing decoder, or one that is not a ``torch.nn.Module``,
+        contributes nothing. Buffers are excluded.
+
+        Returns:
+            A flat list of finite floats. Empty when the decoder is not trainable.
+        """
+
+        return _trainable_parameter_values(getattr(self, "decoder", None))
+
+    def enabled_circuit_coordinates(
+        self,
+    ) -> dict[int, list[tuple[str, float, float]] | None]:
+        """Returns enabled innovations as angle records or a presence marker.
+
+        Disabled gates are omitted. When several enabled gates share an
+        innovation number, the shallowest is kept. A gate with no parameters
+        is ``None``:
+        the distance treats it as a single presence bit. A parameterized gate
+        is ``(name, value, period)`` in specification order.
+
+        Returns:
+            A mapping from innovation number to that gate's coordinates.
+
+        Raises:
+            ValueError: If a stored parameter is not a finite real number, or
+                a parameter has no angular period.
+        """
+
+        coordinates: dict[int, list[tuple[str, float, float]] | None] = {}
+        for innovation, gate in self._shallowest_enabled_gates().items():
+            if len(gate.parameters) == 0:
+                coordinates[innovation] = None
+                continue
+            angles: list[tuple[str, float, float]] = []
+            for name, value in gate.parameters.items():
+                period = gate.specs.get_parameter_period(name)
+                if period is None:
+                    raise ValueError(
+                        f"'{gate.method_name}' parameter '{name}' has no angular period"
+                    )
+                angles.append((name, _gate_parameter_float(value), float(period)))
+            coordinates[innovation] = angles
+        return coordinates
 
     def has_same_gates(self, other: CircuitGenome) -> bool:
         """

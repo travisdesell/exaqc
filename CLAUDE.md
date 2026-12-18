@@ -93,8 +93,10 @@ documented there, and most are also wrapped by a script in
   `scripts/run_ppsn2026_classification.sh` (the 2026 PPSN experiments).
 - **Reinforcement learning:** `python3 -m src.examples.reinforcement_learning`,
   wrapped by `scripts/run_rl.sh` (a configurable local run),
-  `scripts/run_ppsn2026_rl.sh` (the 2026 PPSN experiments), and the Slurm pair
-  `scripts/submit_exaqc_rl_jobs.sh` / `scripts/exaqc_rl_job.sh`.
+  `scripts/run_ppsn2026_rl.sh` (the 2026 PPSN experiments), the island Slurm pair
+  `scripts/submit_exaqc_rl_jobs.sh` / `scripts/exaqc_rl_job.sh`, and the speciation
+  Slurm pair `scripts/submit_exaqc_speciation_rl_jobs.sh` /
+  `scripts/exaqc_speciation_rl_job.sh`.
 
   The `run_classification.sh` / `run_rl.sh` scripts take every setting as an
   environment variable, documented in the README's "Local run scripts" section
@@ -121,8 +123,9 @@ documented there, and most are also wrapped by a script in
   `--directory` (server and static app in `src/utils/artifact_viewer/`). It has
   no wrapper script; it depends on the archive layout, the fitness keys, the
   recorded population events, the island topology an island search records in
-  `run_info`, and the insert types and `generated_by` operators its
-  insertion-rate tables count (mirroring
+  `run_info`, the speciation config a speciation search records there, the
+  indexed `island` / `species` summary columns, and the insert types and
+  `generated_by` operators its insertion-rate tables count (mirroring
   `src.analysis.analyze_genome_generation`).
 - **MCP interface:** `python3 -m src.examples.exaqc_mcp`, which serves the
   dashboard's analysis tools to an agent over stdio; the dashboard mounts the

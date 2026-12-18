@@ -424,7 +424,11 @@ def main() -> None:
     logger.add(sys.stdout, level=args.logging_level)
 
     try:
-        genome = load_genome(args.genome_json, args.archive, args.genome_number)
+        genome = load_genome(
+            args.genome_json,
+            args.archive,
+            args.genome_number,
+        )
     except (OSError, ValueError) as error:
         parser.error(str(error))
     logger.info(

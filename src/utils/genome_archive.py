@@ -99,7 +99,7 @@ INITIAL_FITNESS_COLUMNS: tuple[str, ...] = (
 #: a missing one as unrecorded (``NULL``) rather than failing, and reopening such
 #: an archive to continue its run adds them (see :data:`_ADDED_GENOME_COLUMNS`).
 OPTIONAL_COLUMNS: frozenset[str] = frozenset(
-    {*TIMING_COLUMNS, *PROJECTION_COLUMNS, *INITIAL_FITNESS_COLUMNS}
+    {*TIMING_COLUMNS, *PROJECTION_COLUMNS, *INITIAL_FITNESS_COLUMNS, "species"}
 )
 
 #: Columns of the ``master_timing`` table: one row per interval of the MPI
@@ -147,6 +147,7 @@ SORTABLE_COLUMNS = frozenset(
         "insert_type",
         "crossover_type",
         "island",
+        "species",
         "n_gates",
         "n_enabled_gates",
         "n_parameters",
@@ -178,7 +179,14 @@ _NUMERIC_COLUMNS = (
 
 #: Filters :meth:`GenomeArchive.list_genomes` understands.
 FILTER_KEYS = frozenset(
-    {"insert_type", "generated_by", "crossover_type", "island", "max_genome_number"}
+    {
+        "insert_type",
+        "generated_by",
+        "crossover_type",
+        "island",
+        "species",
+        "max_genome_number",
+    }
 )
 
 #: File mode recorded for archive members (a regular, world-readable file).
@@ -190,7 +198,7 @@ _ITERATION_BATCH_SIZE = 200
 
 _SUMMARY_COLUMNS = (
     "genome_number, insertion, saved_at, insert_type, generated_by, "
-    "crossover_type, island, n_gates, n_enabled_gates, n_parameters, "
+    "crossover_type, island, species, n_gates, n_enabled_gates, n_parameters, "
     "n_cnot, n_rot, max_innovation_number, generated_at_insertion, "
     "evaluation_seconds, evaluated_host, evaluated_rank, discard_reason, "
     "initial_metrics, best_metrics, last_metrics, fitness, initial_fitness, "
@@ -225,6 +233,12 @@ _ADDED_GENOME_COLUMNS: tuple[tuple[str, str], ...] = (
         "(json_extract(fitness, '$.target_metric') - "
         "json_extract(initial_fitness, '$.target_metric')) VIRTUAL",
     ),
+    # Speciation summary column; added here so main's format-7 migrator
+    # brings older archives up to date when they are reopened for writing.
+    ("species", "species INTEGER"),
+    # Later removal, kept apart from the original insert_type.
+    ("removed_reason", "removed_reason TEXT"),
+    ("removed_lost_to", "removed_lost_to INTEGER"),
 )
 
 _SCHEMA = """
@@ -243,6 +257,7 @@ CREATE TABLE IF NOT EXISTS genomes(
     generated_by TEXT,
     crossover_type TEXT,
     island INTEGER,
+    species INTEGER,
     n_gates INTEGER,
     n_enabled_gates INTEGER,
     n_parameters INTEGER,
@@ -254,6 +269,8 @@ CREATE TABLE IF NOT EXISTS genomes(
     evaluated_host TEXT,
     evaluated_rank INTEGER,
     discard_reason TEXT,
+    removed_reason TEXT,
+    removed_lost_to INTEGER,
     initial_metrics TEXT,
     best_metrics TEXT,
     last_metrics TEXT,
@@ -556,7 +573,8 @@ def iter_run_genome_dicts(run_dir: str) -> Iterator[tuple[str, dict[str, Any]]]:
 
     Yields:
         ``(source, genome)`` pairs: a label naming where the genome was read
-        from (for logging) and the serialized genome dict.
+        from (for logging) and the serialized genome dict. Includes the
+        unevaluated seed stub when the run archived one for genealogy.
     """
 
     archive_path = os.path.join(run_dir, ARCHIVE_FILENAME)
@@ -569,6 +587,26 @@ def iter_run_genome_dicts(run_dir: str) -> Iterator[tuple[str, dict[str, Any]]]:
     for genome_json in Path(run_dir, "all_genomes").glob("*.json"):
         with open(genome_json, "r", encoding="utf-8") as genome_file:
             yield str(genome_json), json.load(genome_file)
+
+
+def is_unevaluated_seed(genome: dict[str, Any]) -> bool:
+    """Reports whether ``genome`` is the unevaluated seed stub kept for ancestry.
+
+    The search archives the initial empty circuit so parent links resolve. It
+    has ``insert_type`` ``seed`` and no fitness. Analysis that reads fitness
+    should skip it; genealogy and parent lookups should keep using it.
+
+    Args:
+        genome: A serialized genome dict from an archive or legacy JSON file.
+
+    Returns:
+        True when the genome is marked as the unevaluated seed.
+    """
+
+    metadata = genome.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    return metadata.get("insert_type") == "seed"
 
 
 def _finite_or_none(value: Any) -> Any:
@@ -924,6 +962,7 @@ def _summary_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
         generated_by,
         crossover_type,
         island,
+        species,
         n_gates,
         n_enabled_gates,
         n_parameters,
@@ -953,6 +992,7 @@ def _summary_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
         "generated_by": json.loads(generated_by) if generated_by else [],
         "crossover_type": crossover_type,
         "island": island,
+        "species": species,
         "n_gates": n_gates,
         "n_enabled_gates": n_enabled_gates,
         "n_parameters": n_parameters,
@@ -1403,7 +1443,11 @@ class GenomeArchive:
         return False
 
     def add_genome(
-        self, genome: CircuitGenome, insertion: int, island: int | None = None
+        self,
+        genome: CircuitGenome,
+        insertion: int,
+        island: int | None = None,
+        species: int | None = None,
     ) -> bool:
         """Stores an evaluated genome, its summary row and its parent links.
 
@@ -1415,6 +1459,8 @@ class GenomeArchive:
             insertion: How many genomes had been inserted into the search when
                 this one was (its position in the search's insertion order).
             island: The island the genome was inserted into, for island
+                strategies.
+            species: The species the genome was assigned to, for speciation
                 strategies.
 
         Returns:
@@ -1466,6 +1512,7 @@ class GenomeArchive:
             json.dumps(list(metadata.get("generated_by") or [])),
             metadata.get("crossover_type"),
             island,
+            species,
             len(gates),
             sum(1 for gate in gates if gate.get("enabled", True)),
             sum(len(gate.get("parameters") or {}) for gate in gates),
@@ -1529,6 +1576,68 @@ class GenomeArchive:
             )
 
         return self._write(f"genome {genome_number}", store)
+
+    def mark_no_longer_retained(
+        self,
+        genome_number: int,
+        reason: str,
+        lost_to: int | None = None,
+    ) -> bool:
+        """Records that a previously archived genome left the population.
+
+        The original ``insert_type`` stays as it was when the genome was
+        accepted (including ``global_best``). Removal is stored separately as
+        ``removed_reason`` and ``removed_lost_to``. Current membership is
+        reconstructed from ``population_events``, not from ``insert_type``.
+        The ``species`` and ``island`` columns are left as recorded.
+
+        Args:
+            genome_number: The genome that left the retained population.
+            reason: Why it left (a discard reason).
+            lost_to: The genome it lost to, stored with the removal.
+
+        Returns:
+            True if the summary and stored JSON were updated, False if the
+            write was given up on because the database stayed locked.
+
+        Raises:
+            RuntimeError: If the archive is read-only.
+        """
+
+        self._require_writable()
+        genome_number = int(genome_number)
+
+        def store(connection: sqlite3.Connection) -> None:
+            """Updates the summary row and the stored genome JSON."""
+
+            connection.execute(
+                "UPDATE genomes SET removed_reason = ?, removed_lost_to = ? "
+                "WHERE genome_number = ?",
+                (reason, None if lost_to is None else int(lost_to), genome_number),
+            )
+            row = connection.execute(
+                "SELECT sz, data FROM sqlar WHERE name = ?",
+                (genome_member_name(genome_number),),
+            ).fetchone()
+            if row is None:
+                return
+            payload = json.loads(_decode_member(row[0], row[1]))
+            metadata = payload.setdefault("metadata", {})
+            metadata["removed_reason"] = reason
+            if lost_to is not None:
+                metadata["removed_lost_to"] = int(lost_to)
+            data = json.dumps(payload, ensure_ascii=False, indent=4).encode("utf-8")
+            connection.execute(
+                "UPDATE sqlar SET mtime = ?, sz = ?, data = ? WHERE name = ?",
+                (
+                    int(time.time()),
+                    len(data),
+                    _encode_member(data),
+                    genome_member_name(genome_number),
+                ),
+            )
+
+        return self._write(f"evict genome {genome_number}", store)
 
     def record_population(self, step: int, population: list[CircuitGenome]) -> None:
         """Records how the population changed at one insertion.
@@ -1992,9 +2101,10 @@ class GenomeArchive:
     def unarchived_parents(self) -> list[int]:
         """Returns the parents of stored genomes that are not stored themselves.
 
-        In a run this is the seed genome (genome 1): the empty circuit the
-        initial genomes are mutated from, which is never evaluated and so is
-        never stored.
+        Older runs left the seed genome (the empty circuit initial genomes are
+        mutated from) out of the archive even though children point at it.
+        New runs stub-archive that seed, so this list is usually empty for them;
+        ``seed_genome_number`` in ``run_info`` still names it.
 
         Returns:
             Those parents' genome numbers, sorted.
@@ -2050,7 +2160,8 @@ class GenomeArchive:
 
         Returns:
             The sorted distinct ``insert_type``, ``generated_by`` (operators),
-            ``crossover_type`` and ``island`` values, keyed by filter.
+            ``crossover_type``, ``island`` and ``species`` values, keyed by
+            filter.
         """
 
         def distinct(query: str) -> list[Any]:
@@ -2070,6 +2181,13 @@ class GenomeArchive:
             "island": distinct(
                 "SELECT DISTINCT island FROM genomes WHERE island IS NOT NULL ORDER BY 1"
             ),
+            "species": (
+                distinct(
+                    "SELECT DISTINCT species FROM genomes WHERE species IS NOT NULL ORDER BY 1"
+                )
+                if "species" in self.genome_columns
+                else []
+            ),
         }
 
     def points(self, y_key: str) -> dict[str, list[Any]]:
@@ -2082,19 +2200,37 @@ class GenomeArchive:
             Parallel lists: ``genome_number``, ``insertion``, ``y`` (``None`` when
             a genome has no value), ``insert_type``, ``generated_by`` (each
             genome's list of generating operators), ``operator`` (its first
-            generating operator), ``crossover_type`` and ``island``.
+            generating operator), ``crossover_type``, ``island``, ``species``,
+            and ``in_population`` (whether the genome is in the live population
+            according to ``population_events``; every genome is treated as
+            retained when the archive recorded no population changes).
 
         Raises:
             ValueError: If ``y_key`` is not a valid key.
         """
 
         expression, parameters = self._value_expression(y_key)
+        species_select = (
+            "species" if "species" in self.genome_columns else "NULL AS species"
+        )
         rows = self.connection.execute(
-            f"SELECT genome_number, insertion, {expression}, insert_type, generated_by, crossover_type, island "
+            f"SELECT genome_number, insertion, {expression}, insert_type, generated_by, "
+            f"crossover_type, island, {species_select} "
             "FROM genomes ORDER BY genome_number",
             parameters,
         ).fetchall()
         generated_by = [json.loads(row[4]) if row[4] else [] for row in rows]
+        has_events = (
+            self.connection.execute(
+                "SELECT 1 FROM population_events LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        if has_events:
+            members = set(self.population_at())
+            in_population = [int(row[0]) in members for row in rows]
+        else:
+            in_population = [True] * len(rows)
         return {
             "genome_number": [row[0] for row in rows],
             "insertion": [row[1] for row in rows],
@@ -2106,6 +2242,8 @@ class GenomeArchive:
             ],
             "crossover_type": [row[5] for row in rows],
             "island": [row[6] for row in rows],
+            "species": [row[7] for row in rows],
+            "in_population": in_population,
         }
 
     def parent_links(self) -> dict[str, list[int]]:
@@ -2133,7 +2271,7 @@ class GenomeArchive:
             ``nodes``: the genome and its ancestors, each with its
             ``genome_number``, ``generation`` (the fewest steps back it is
             reached in), whether it is ``in_archive`` (the seed genome never is),
-            and its ``insert_type``, ``island``, ``generated_by`` and
+            and its ``insert_type``, ``island``, ``species``, ``generated_by`` and
             ``fitness``; and
             ``edges``: the ``child``/``parent`` links among them.
         """
@@ -2179,6 +2317,7 @@ class GenomeArchive:
                     "in_archive": genome in summaries,
                     "insert_type": summary.get("insert_type"),
                     "island": summary.get("island"),
+                    "species": summary.get("species"),
                     "generated_by": summary.get("generated_by", []),
                     "fitness": summary.get("fitness"),
                 }
@@ -2304,8 +2443,8 @@ class GenomeArchive:
 
         Returns:
             The summary: genome number, insertion, saved time, insert type,
-            generating operators, crossover type, island, gate/parameter counts,
-            fitness and ``parents``.
+            generating operators, crossover type, island, species,
+            gate/parameter counts, fitness and ``parents``.
 
         Raises:
             KeyError: If the archive holds no such genome.
@@ -2419,6 +2558,32 @@ class GenomeArchive:
                 ).fetchall()
             )
         return [islands.get(int(number)) for number in genome_numbers]
+
+    def species_of(self, genome_numbers: list[int]) -> list[int | None]:
+        """Looks up the species each of several genomes was assigned to.
+
+        Args:
+            genome_numbers: The genomes to look up, e.g. a genome's parents.
+
+        Returns:
+            Each genome's species, in the order given: ``None`` for a genome
+            that is not stored (the seed genome), was not evolved under
+            speciation, or belongs to an archive written before the ``species``
+            column existed.
+        """
+
+        if "species" not in self.genome_columns:
+            return [None for _ in genome_numbers]
+
+        species: dict[int, int | None] = {}
+        for chunk in _chunks(sorted({int(number) for number in genome_numbers})):
+            species.update(
+                self.connection.execute(
+                    f"SELECT genome_number, species FROM genomes WHERE genome_number IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+            )
+        return [species.get(int(number)) for number in genome_numbers]
 
     def _parents_of(self, genome_numbers: list[int]) -> dict[int, list[int]]:
         """Looks up the parents of several genomes at once.

@@ -85,6 +85,9 @@ class RestartState:
         cleared_islands: The islands an extinction event emptied at least once,
             so a restart can tell an island refilling after extinction from one
             that has never filled.
+        max_species_id: The highest species id stored on any genome in the
+            archive, including species that no longer have a member. ``None``
+            when the archive has no species column or no assigned species.
     """
 
     archive_path: str
@@ -97,6 +100,7 @@ class RestartState:
     inserted_genomes: int = 0
     max_innovation_number: int = 0
     cleared_islands: set[int] = field(default_factory=set)
+    max_species_id: int | None = None
 
     @property
     def island_neighbors(self) -> list[list[int]] | None:
@@ -196,6 +200,7 @@ def load(out_dir: str) -> RestartState:
         best_genome = _best_by(reader, "loss", "ASC")
         target_metric_best = _best_by(reader, "target_metric", "DESC")
         cleared_islands = _cleared_islands(reader)
+        max_species_id = _max_species_id(reader)
 
     logger.info(
         "restarting {} from {} inserted genomes ({} in the population)",
@@ -215,7 +220,31 @@ def load(out_dir: str) -> RestartState:
         inserted_genomes=int(max_insertion or 0),
         max_innovation_number=int(max_innovation),
         cleared_islands=cleared_islands,
+        max_species_id=max_species_id,
     )
+
+
+def _max_species_id(reader: GenomeArchive) -> int | None:
+    """Returns the highest species id stored in the archive.
+
+    Extinct species stay on the genomes that once belonged to them, so the
+    next id has to come from every assigned species, not only the ones still
+    in the population.
+
+    Args:
+        reader: The archive to read, opened for reading.
+
+    Returns:
+        The maximum ``species`` value, or ``None`` when the archive has no
+        species column or no genome was assigned to a species.
+    """
+
+    if "species" not in reader.genome_columns:
+        return None
+    row = reader.connection.execute("SELECT MAX(species) FROM genomes").fetchone()
+    if row is None or row[0] is None:
+        return None
+    return int(row[0])
 
 
 def _cleared_islands(reader: GenomeArchive) -> set[int]:
@@ -278,6 +307,48 @@ def _best_by(
     )
 
 
+def obsolete_speciation_distance(state: RestartState) -> str | None:
+    """Returns why a speciation archive cannot be continued, if it cannot.
+
+    Archives that recorded ``neat_c1``, ``neat_c2``, or ``neat_c3`` used the
+    excess/disjoint distance. Archives that recorded ``c_s``, ``c_q``, or
+    ``c_c`` used the Jaccard compatibility distance. Continuing either would
+    assign later genomes with the Euclidean distance.
+
+    Args:
+        state: The stopped run's state.
+
+    Returns:
+        An error message when the archive uses the retired distance, otherwise
+        ``None``.
+    """
+
+    if state.arguments.get("population_strategy") != "steady_state_speciation":
+        return None
+    neat = [
+        name for name in ("neat_c1", "neat_c2", "neat_c3") if name in state.arguments
+    ]
+    if neat:
+        listed = ", ".join(neat)
+        return (
+            "this run recorded the excess/disjoint speciation distance "
+            f"({listed}). That distance has been replaced, so the run cannot "
+            "be continued. Start a new run instead."
+        )
+    previous = [
+        name for name in ("c_s", "c_q", "c_c") if name in state.arguments
+    ]
+    if not previous:
+        return None
+    listed = ", ".join(previous)
+    return (
+        "this run recorded the Jaccard compatibility distance "
+        f"({listed}). That distance has been replaced by the Euclidean distance "
+        "(circuit_distance, w_encoder, w_circuit, w_decoder), so the run cannot "
+        "be continued. Start a new run instead."
+    )
+
+
 def restart_arguments(
     state: RestartState, args: argparse.Namespace
 ) -> argparse.Namespace:
@@ -297,6 +368,18 @@ def restart_arguments(
     """
 
     values = dict(state.arguments)
+    # Archives written before --max_species_size follow global capacity. A
+    # later default (or an explicit cap on this command) must not shrink them.
+    if (
+        values.get("population_strategy") == "steady_state_speciation"
+        and "max_species_size" not in values
+    ):
+        values["max_species_size"] = values["max_population_size"]
+    if (
+        values.get("population_strategy") == "steady_state_speciation"
+        and "population_cutoff" not in values
+    ):
+        values["population_cutoff"] = values["max_population_size"]
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:
@@ -322,13 +405,14 @@ def differing_arguments(
     """
 
     given = vars(args)
-    return {
+    differences = {
         name: (recorded, given[name])
         for name, recorded in state.arguments.items()
         if name not in OVERRIDABLE_ARGUMENTS
         and name in given
         and given[name] != recorded
     }
+    return differences
 
 
 def restored_strategy(
@@ -367,7 +451,8 @@ def prepare(
     Args:
         args: The arguments this invocation was given.
         fail: Called with an explanation when the run cannot start, and expected
-            not to return (``parser.error``).
+            not to return (``parser.error``). A speciation archive that recorded
+            the retired excess/disjoint coefficients is one such case.
 
     Returns:
         The arguments to run with (the continued run's, for a restart), the
@@ -406,6 +491,10 @@ def prepare(
         state = load(args.out_dir)
     except ValueError as error:
         fail(str(error))
+
+    obsolete = obsolete_speciation_distance(state)
+    if obsolete is not None:
+        fail(obsolete)
 
     differences = differing_arguments(state, args)
     if differences and not getattr(args, "force_restart", False):
