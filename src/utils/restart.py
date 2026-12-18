@@ -26,9 +26,10 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from loguru import logger
+from mpi4py import MPI
 
 from src.circuits.circuit import CircuitGenome
 from src.evolution.innovation import innovation_number_generator
@@ -353,6 +354,27 @@ def restored_strategy(
     return population
 
 
+class _Refused(Exception):
+    """Carries the reason rank 0 refused to start a run, so it can be shared first.
+
+    Raised in place of calling the entry point's ``fail`` while rank 0 decides
+    for an MPI job, so the refusal reaches every rank before any of them exits.
+    """
+
+
+def _refuse(message: str) -> NoReturn:
+    """Refuses a run on rank 0 of an MPI job by raising instead of exiting.
+
+    Args:
+        message: The explanation of why the run cannot start.
+
+    Raises:
+        _Refused: Always, carrying ``message``.
+    """
+
+    raise _Refused(message)
+
+
 def prepare(
     args: argparse.Namespace, fail: Callable[[str], Any]
 ) -> tuple[argparse.Namespace, RestartState | None, int]:
@@ -364,6 +386,13 @@ def prepare(
     :meth:`~src.utils.genome_archive.GenomeArchive.create`, which only the
     serial run and the MPI master reach.
 
+    In an MPI job only rank 0 reads ``--out_dir`` and decides, then broadcasts
+    the decision. Were every rank to look for itself, a worker could find the
+    archive a new run's master has just created but not yet filled in, refuse
+    to start (or fail reading it), and exit while the other ranks wait on it
+    forever. Broadcasting also means that when the run is refused, every rank
+    calls ``fail`` with the same explanation and they exit together.
+
     Args:
         args: The arguments this invocation was given.
         fail: Called with an explanation when the run cannot start, and expected
@@ -371,9 +400,62 @@ def prepare(
 
     Returns:
         The arguments to run with (the continued run's, for a restart), the
-        state being continued (``None`` for a new run), and how many genomes to
-        evaluate now -- for a restart, however many of ``--number_genomes`` the
-        run has left to evaluate.
+        state being continued (``None`` for a new run, and always ``None`` on
+        MPI ranks other than 0, which never build the search that uses it), and
+        how many genomes to evaluate now -- for a restart, however many of
+        ``--number_genomes`` the run has left to evaluate.
+
+    Raises:
+        Exception: Whatever rank 0 raised while deciding, other than a refusal,
+            re-raised on rank 0 once the other ranks have been told to fail.
+    """
+
+    comm = MPI.COMM_WORLD
+    if comm.Get_size() == 1:
+        return _prepare_this_rank(args, fail)
+
+    outcome: tuple[str, Any] = ("", None)
+    result: tuple[argparse.Namespace, RestartState | None, int] | None = None
+    if comm.Get_rank() == 0:
+        try:
+            result = _prepare_this_rank(args, _refuse)
+        except _Refused as refusal:
+            outcome = ("refused", str(refusal))
+        except Exception as error:
+            # Tell the other ranks before this one exits, or they would wait on
+            # the broadcast forever.
+            comm.bcast(
+                ("refused", f"rank 0 could not prepare the run: {error!r}"), root=0
+            )
+            raise
+        else:
+            outcome = ("ok", (result[0], result[2]))
+
+    status, payload = comm.bcast(outcome, root=0)
+    if status == "refused":
+        fail(payload)
+    if result is not None:
+        return result
+    arguments, run_for = payload
+    return arguments, None, run_for
+
+
+def _prepare_this_rank(
+    args: argparse.Namespace, fail: Callable[[str], Any]
+) -> tuple[argparse.Namespace, RestartState | None, int]:
+    """Makes :func:`prepare`'s decision from what this process sees in ``--out_dir``.
+
+    Run by the serial run, and by rank 0 alone in an MPI job.
+
+    Args:
+        args: The arguments this invocation was given.
+        fail: Called with an explanation when the run cannot start, and expected
+            not to return.
+
+    Returns:
+        The arguments to run with, the state being continued (``None`` for a
+        new run), and how many genomes to evaluate now, as :func:`prepare`
+        describes.
     """
 
     wanted = getattr(args, "restart", "auto")
