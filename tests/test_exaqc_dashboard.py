@@ -883,6 +883,62 @@ def test_genome_detail_json_and_commands(viewer_url: str) -> None:
     assert get(f"{viewer_url}/api/runs/0/genomes/99")[0] == 404
 
 
+def test_a_baldwinian_archive_serves_the_learned_checkpoint(tmp_path) -> None:
+    """The genome page can download the trained copy and names the inheritance mode.
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    birth = FakeGenome(
+        3,
+        loss=0.2,
+        target_metric=0.9,
+        parents=[1],
+        generated_by=["mutation"],
+        gates=[gate(1, theta=0.25)],
+    )
+    birth.serialized["metadata"]["inheritance_mode"] = "baldwinian"
+    learned = dict(birth.serialized)
+    learned["gates"] = [gate(1, theta=1.25)]
+    learned["metadata"] = dict(birth.serialized["metadata"])
+    learned["metadata"]["checkpoint_role"] = "learned"
+
+    directory = tmp_path / "baldwin"
+    archive = GenomeArchive.create(
+        str(directory),
+        arguments={"inheritance_mode": "baldwinian"},
+    )
+    try:
+        archive.set_run_info(
+            task="classification",
+            task_target="iris",
+            population_strategy="SteadyStatePopulation",
+            inheritance={"mode": "baldwinian"},
+        )
+        archive.add_genome(birth, insertion=1, learned_checkpoint=learned)
+    finally:
+        archive.close()
+
+    registry = RunRegistry(run_directories=[str(directory)])
+    with _running_server(registry) as url:
+        detail = get_json(f"{url}/api/runs/0/genomes/3")
+        assert detail["inheritance_mode"] == "baldwinian"
+        assert detail["has_learned_checkpoint"] is True
+        assert detail["genome"]["gates"][0]["parameters"]["theta"] == 0.25
+        assert "--learned_checkpoint" in detail["commands"]["refine_learned_checkpoint"]
+        runs = get_json(f"{url}/api/runs")
+        assert runs["runs"][0]["inheritance_mode"] == "baldwinian"
+
+        status, headers, body = get(f"{url}/api/runs/0/genomes/3.learned.json")
+        assert status == 200
+        assert "genome_3.learned.json" in headers["content-disposition"]
+        assert json.loads(body)["gates"][0]["parameters"]["theta"] == 1.25
+
+        missing = get(f"{url}/api/runs/0/genomes/4.learned.json")
+        assert missing[0] == 404
+
+
 def test_images_are_rendered_once_and_missing_ones_are_404(viewer_url: str) -> None:
     """Diagrams are served as PNGs and cached; undrawable images are 404s.
 

@@ -1070,8 +1070,10 @@ class DashboardTools:
             genome_number: The genome to fetch.
 
         Returns:
-            Its ``summary``, the serialized ``genome``, its ``children``, each
-            parent's island (``parent_islands``), copy-ready ``commands`` and a
+            Its ``summary``, the serialized ``genome`` (birth weights under
+            Baldwinian inheritance), its ``children``, each parent's island
+            (``parent_islands``), ``inheritance_mode``,
+            ``has_learned_checkpoint``, copy-ready ``commands`` and a
             ``dashboard_url``.
 
         Raises:

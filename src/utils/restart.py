@@ -32,6 +32,7 @@ from loguru import logger
 
 from src.circuits.circuit import CircuitGenome
 from src.evolution.innovation import innovation_number_generator
+from src.evolution.learning_inheritance import LAMARCKIAN, recorded_inheritance_mode
 from src.evolution.population_strategy import PopulationStrategy
 from src.utils.genome_archive import (
     ARCHIVE_FORMAT_VERSION,
@@ -285,7 +286,8 @@ def restart_arguments(
 
     The archive is authoritative, so the search continues exactly as configured;
     only :data:`OVERRIDABLE_ARGUMENTS` are taken from this invocation, and any
-    argument new since the run started keeps the value given here.
+    argument new since the run started keeps the value given here. An archive
+    with no ``inheritance_mode`` is continued as ``lamarckian``.
 
     Args:
         state: The stopped run's state.
@@ -297,6 +299,11 @@ def restart_arguments(
     """
 
     values = dict(state.arguments)
+    # Archives written before inheritance modes existed are Lamarckian. Do not
+    # let a new invocation's flag replace that, the way a genuinely new
+    # argument would: changing mode is a different experiment.
+    if "inheritance_mode" not in values:
+        values["inheritance_mode"] = LAMARCKIAN
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:
@@ -322,13 +329,19 @@ def differing_arguments(
     """
 
     given = vars(args)
-    return {
+    differences = {
         name: (recorded, given[name])
         for name, recorded in state.arguments.items()
         if name not in OVERRIDABLE_ARGUMENTS
         and name in given
         and given[name] != recorded
     }
+    if "inheritance_mode" in given and "inheritance_mode" not in state.arguments:
+        given_mode = given["inheritance_mode"]
+        recorded_mode = recorded_inheritance_mode(state.arguments)
+        if given_mode != recorded_mode:
+            differences["inheritance_mode"] = (recorded_mode, given_mode)
+    return differences
 
 
 def restored_strategy(

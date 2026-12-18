@@ -171,6 +171,7 @@ own. The 2026 PPSN experiments have scripts of their own (see
 | `BASE_DIR` | `./exaqc_runs` | Directory the default `OUT_DIR` is created in |
 | `OUT_DIR` | `<BASE_DIR>/<dataset or env>_<topology>_i<n_islands>`, or `..._steady_state_p<max_population_size>` | `--out_dir` |
 | `TAG` | unset | Appended to the output directory as `_<TAG>` (letters, digits, `-` and `_`) |
+| `INHERITANCE_MODE` | `lamarckian` | `--inheritance_mode`: `lamarckian`, `baldwinian` or `darwinian` |
 | `PYTHON` / `MPIEXEC` / `MPIEXEC_ARGS` | `python3` / `mpiexec` / `--oversubscribe` | Interpreter and launcher; clear `MPIEXEC_ARGS` for an MPI other than Open MPI |
 | `DRY_RUN` | unset | When set, print the command instead of running it |
 
@@ -225,13 +226,31 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 | `--exponential_crossover_rate` | `0.1` | Fraction of children made by depth-spliced crossover |
 | `--number_genomes` | `1000` | Total genomes to evaluate before stopping |
 | `--timing_report_every` | `1000` | Insertions between the MPI master's timing reports; `0` keeps only the final report |
+| `--inheritance_mode` | `lamarckian` | `lamarckian` keeps trained weights for reproduction; `baldwinian` keeps birth weights and stores the trained copy separately; `darwinian` does not train |
 
 The three crossover rates must sum to at most `1.0`; the remainder is the
 mutation rate. With the defaults, 70% of children come from mutation.
 
+**Inheritance.** `--inheritance_mode lamarckian` (the default) is the behavior
+the search has always had: gradient training writes weights onto the genome,
+and mutation and simplex crossover copy those weights. `baldwinian` trains an
+independent copy, selects on that learned fitness, and keeps the child's birth
+weights for reproduction. The trained copy is stored beside the genome as
+`learned/genome_<n>.json`. `darwinian` does not run the inner training loop.
+Fitness is the evaluation of the birth weights (the same pre-training score the
+trainers record when `--episodes 0` or `--epochs 0`), and simplex crossover
+recombines those birth weights. The genome's stored `episodes` or `epochs`
+budget is left as the run configured it; Darwinian only forces that budget to
+zero for the evaluation itself. A restart of an archive written before the flag
+existed continues as `lamarckian`. `evaluate`, `visualize_rl` and
+`refine_genome` load the heritable genome (learned weights under `lamarckian`
+and `darwinian`, birth weights under `baldwinian`) unless `--learned_checkpoint`
+is set, which reads the trained copy. Lamarckian and Darwinian genomes have no
+separate checkpoint.
+
 **Checking that the master keeps up.** Under MPI, one master process generates
 and inserts every genome, so with many workers or fast evaluations (e.g.
-`--epochs 0` / `--episodes 0`) it can become the bottleneck. Every
+`--epochs 0` / `--episodes 0`, which is what `darwinian` does) it can become the bottleneck. Every
 `--timing_report_every` insertions, and once for the whole run at the end, the
 master logs an INFO line with its throughput, how much of its time was *busy*
 (generating, sending, deserializing and inserting genomes) versus *idle*
@@ -667,7 +686,8 @@ initializing. Only `--number_genomes` and the flags saying where and how
 this process runs (`--out_dir`, `--shared_file_system`, `--device`,
 `--logging_level`, `--timing_report_every`) may differ; any other changed argument is refused, naming
 what differs, unless `--force_restart` says to continue the run as it was
-configured. The random number generators' state is not recorded, so a restarted
+configured. An archive with no `inheritance_mode` is continued as
+`lamarckian`. The random number generators' state is not recorded, so a restarted
 run continues the search rather than reproducing the run that would have
 happened.
 
@@ -1076,6 +1096,7 @@ The stored hyperparameters are reused unchanged unless overridden.
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--set KEY=VALUE` | — | Override a stored hyperparameter; repeatable |
 | `--out_dir` | `artifacts` | Where the refined genome and diagram are written |
 | `--save_circuit` | on | Also write the architecture diagram |
@@ -1106,6 +1127,7 @@ python3 -m src.examples.evaluate --archive ./artifacts/mnist --genome_number 42 
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | Genome JSON |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--dataset` | *required* | `mnist`, `fashion_mnist`, `cifar10` |
 | `--data_dir` | `data` | Dataset location |
 | `--batch_size` | `32` | Evaluation batch size |
@@ -1129,6 +1151,7 @@ python3 -m src.examples.visualize_rl --archive ./artifacts/cartpole --genome_num
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | A genome's JSON from the RL entry point, e.g. downloaded from the dashboard |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` instead of the birth genome |
 | `--env` | from the genome | Override the environment |
 | `--episodes` | `3` | Episodes to play |
 | `--eval_policy` | `match` | Regime to roll out under: `match` replays the one the genome was scored under, or force `greedy` / `stochastic` |
@@ -1204,7 +1227,11 @@ Then open `http://127.0.0.1:8000/` in a browser. The page has:
   table: its diagram, training plot, fitness, gates,
   parents, children, ancestry graph and ready-to-run `refine_genome` /
   `visualize_rl` / `evaluate` commands, with a **Download JSON** button for the
-  genome itself. A **Metrics** tab lists whatever the genome recorded while
+  genome the population kept. A Baldwinian run also offers **Download learned
+  checkpoint** for the trained copy, and the header names the inheritance mode
+  (`lamarckian`, `baldwinian` or `darwinian`). Diagrams and training plots use
+  the learned checkpoint when one exists, so they show the phenotype that earned
+  the fitness. A **Metrics** tab lists whatever the genome recorded while
   training, one table per series: per-epoch training and validation metrics for
   classification and teacher genomes, per-episode training and evaluation
   metrics for reinforcement learning. Nothing is hard-coded per task — nested

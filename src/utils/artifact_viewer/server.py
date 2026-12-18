@@ -870,7 +870,14 @@ def render_genome_image(
     from src.utils.genome_rendering import render_diagram_png, render_training_png
 
     with GenomeArchive.open_readonly(archive_path) as reader:
-        genome = CircuitGenome.from_dict(reader.get_genome_dict(genome_number))
+        # A Baldwinian checkpoint is the phenotype that earned the fitness, so
+        # the diagram and training plot draw it when one was stored.
+        serialized = (
+            reader.get_learned_checkpoint(genome_number)
+            if reader.has_learned_checkpoint(genome_number)
+            else reader.get_genome_dict(genome_number)
+        )
+        genome = CircuitGenome.from_dict(serialized)
 
     return (
         render_diagram_png(genome) if kind == "diagram" else render_training_png(genome)
@@ -1055,26 +1062,74 @@ def compare_values(
     ]
 
 
-def genome_commands(run: Run, genome: dict[str, Any]) -> dict[str, str]:
+#: Inheritance modes a run or genome may record. Anything else is shown as
+#: Lamarckian, which is what archives written before the flag existed did.
+_INHERITANCE_MODES: tuple[str, ...] = ("lamarckian", "baldwinian", "darwinian")
+
+
+def inheritance_from_run_info(info: dict[str, Any]) -> str:
+    """Returns the inheritance mode a run recorded, or the Lamarckian default.
+
+    Prefers the ``inheritance`` block written when the search started. Archives
+    from before that block existed fall back to ``arguments.inheritance_mode``,
+    and archives with neither are Lamarckian.
+
+    Args:
+        info: The archive's ``run_info``.
+
+    Returns:
+        ``lamarckian``, ``baldwinian`` or ``darwinian``.
+    """
+
+    recorded = info.get("inheritance")
+    if isinstance(recorded, dict) and recorded.get("mode") in _INHERITANCE_MODES:
+        return str(recorded["mode"])
+    arguments = info.get("arguments") if isinstance(info.get("arguments"), dict) else {}
+    mode = arguments.get("inheritance_mode", "lamarckian")
+    if mode not in _INHERITANCE_MODES:
+        mode = "lamarckian"
+    return str(mode)
+
+
+def genome_commands(
+    run: Run,
+    genome: dict[str, Any],
+    has_learned_checkpoint: bool = False,
+) -> dict[str, str]:
     """Builds ready-to-run commands for working with a stored genome.
+
+    ``refine_genome`` loads the archived genome (birth weights, under
+    Baldwinian inheritance). When a learned checkpoint exists, ``evaluate`` and
+    ``visualize_rl`` load that checkpoint so they replay the model that earned
+    the fitness, and a second refine command trains the checkpoint further.
 
     Args:
         run: The run the genome belongs to.
         genome: The serialized genome.
+        has_learned_checkpoint: Whether the archive holds a trained phenotype
+            for this genome.
 
     Returns:
         Shell commands keyed by entry point: always ``refine_genome``, plus
+        ``refine_learned_checkpoint`` when a checkpoint exists,
         ``visualize_rl`` for reinforcement-learning genomes and ``evaluate`` for
         genomes evolved on an image dataset.
     """
 
     number = genome["genome_number"]
     source = f"--archive {shlex.quote(run.directory)} --genome_number {number}"
+    learned = f"{source} --learned_checkpoint"
     commands = {"refine_genome": f"python3 -m src.examples.refine_genome {source}"}
+    if has_learned_checkpoint:
+        commands["refine_learned_checkpoint"] = (
+            f"python3 -m src.examples.refine_genome {learned}"
+        )
 
+    replay = learned if has_learned_checkpoint else source
     if genome.get("task") == "reinforcement_learning":
         commands["visualize_rl"] = (
-            f"python3 -m src.examples.visualize_rl {source} --episodes 3 --output_file genome_{number}.gif"
+            f"python3 -m src.examples.visualize_rl {replay} --episodes 3 "
+            f"--output_file genome_{number}.gif"
         )
 
     if (
@@ -1082,7 +1137,7 @@ def genome_commands(run: Run, genome: dict[str, Any]) -> dict[str, str]:
         and genome.get("task_target") in EVALUATE_DATASETS
     ):
         commands["evaluate"] = (
-            f"python3 -m src.examples.evaluate {source} --dataset {genome['task_target']}"
+            f"python3 -m src.examples.evaluate {replay} --dataset {genome['task_target']}"
         )
 
     return commands
@@ -1274,6 +1329,7 @@ class ArtifactViewer:
                         "target_metric", higher_is_better=True
                     ),
                     "master_busy_percent": master_busy_percent(reader.master_timing()),
+                    "inheritance_mode": inheritance_from_run_info(info),
                 }
         except sqlite3.DatabaseError as error:
             logger.warning("Could not read {}: {}", run.archive_path, error)
@@ -1579,7 +1635,8 @@ class ArtifactViewer:
         Returns:
             ``summary``, the full serialized ``genome``, its ``children``, the
             ``parent_islands`` (each parent's island, in ``summary["parents"]``
-            order) and ready-to-run ``commands``.
+            order), ``inheritance_mode``, ``has_learned_checkpoint`` and
+            ready-to-run ``commands``.
 
         Raises:
             KeyError: If there is no such run or genome.
@@ -1589,6 +1646,10 @@ class ArtifactViewer:
         with GenomeArchive.open_readonly(run.archive_path) as reader:
             genome = reader.get_genome_dict(genome_number)
             summary = reader.get_summary(genome_number)
+            has_checkpoint = reader.has_learned_checkpoint(genome_number)
+            mode = genome.get("metadata", {}).get("inheritance_mode")
+            if mode not in _INHERITANCE_MODES:
+                mode = inheritance_from_run_info(reader.run_info())
             return {
                 "summary": summary,
                 "genome": genome,
@@ -1596,7 +1657,11 @@ class ArtifactViewer:
                 # beside the parents rather than in the summary, which every
                 # genome listing shares
                 "parent_islands": reader.islands_of(summary["parents"]),
-                "commands": genome_commands(run, genome),
+                "inheritance_mode": mode,
+                "has_learned_checkpoint": has_checkpoint,
+                "commands": genome_commands(
+                    run, genome, has_learned_checkpoint=has_checkpoint
+                ),
             }
 
     def require_annotations(self) -> None:
@@ -1792,6 +1857,27 @@ class ArtifactViewer:
         with GenomeArchive.open_readonly(self.run(index).archive_path) as reader:
             return json.dumps(
                 reader.get_genome_dict(genome_number), ensure_ascii=False, indent=4
+            ).encode("utf-8")
+
+    def genome_learned_json(self, index: int, genome_number: int) -> bytes:
+        """Returns a Baldwinian genome's trained checkpoint as JSON.
+
+        Args:
+            index: The run's index.
+            genome_number: The genome.
+
+        Returns:
+            The checkpoint JSON bytes.
+
+        Raises:
+            KeyError: If there is no such run, genome, or learned checkpoint.
+        """
+
+        with GenomeArchive.open_readonly(self.run(index).archive_path) as reader:
+            return json.dumps(
+                reader.get_learned_checkpoint(genome_number),
+                ensure_ascii=False,
+                indent=4,
             ).encode("utf-8")
 
     def image(self, index: int, genome_number: int, kind: str) -> bytes | None:

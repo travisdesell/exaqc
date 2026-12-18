@@ -1456,6 +1456,7 @@
           h("span", {}, "task ", h("b", { text: `${label(summary.task)} · ${summary.task_target ?? "—"}` })),
           h("span", {}, "backend ", h("b", { text: summary.target ?? "—" })),
           h("span", {}, "strategy ", h("b", { text: summary.population_strategy ?? "—" })),
+          h("span", {}, "inheritance ", h("b", { text: summary.inheritance_mode || "lamarckian" })),
           h("span", {}, h("b", { text: formatNumber(summary.genomes) }), " genomes"),
           h("span", { title: formatTime(summary.last_saved_at) }, "updated ", h("b", { text: formatAgo(summary.last_saved_at) })),
           h("span", { text: `started ${formatTime(summary.start_time)}` }),
@@ -2288,7 +2289,7 @@
     }
 
     function renderDetail(payload) {
-      const { summary, genome, children, commands, parent_islands: parentIslands } = payload;
+      const { summary, genome, children, commands, parent_islands: parentIslands, has_learned_checkpoint: hasLearnedCheckpoint, inheritance_mode: inheritanceMode } = payload;
       const number = genome.genome_number;
       const tabContent = h("div");
 
@@ -2332,7 +2333,7 @@
         if (tab === "gates") return renderGates(genome);
         if (tab === "lineage") return renderLineage(summary, genome, children, parentIslands);
         if (tab === "notes") return [renderAnnotations(number)];
-        return renderCommands(number, commands);
+        return renderCommands(number, commands, hasLearnedCheckpoint);
       }
 
       const tabBar = h(
@@ -2364,7 +2365,11 @@
           h("h2", { text: `Genome ${number}` }),
           legendItem(insertColor, label(summary.insert_type)),
           h("span", { class: "spacer" }),
+          h("span", { class: "meta", text: inheritanceMode || "lamarckian" }),
           h("a", { class: "download-json", href: `/api/runs/${index}/genomes/${number}.json`, download: `genome_${number}.json`, text: "Download JSON" }),
+          hasLearnedCheckpoint
+            ? h("a", { class: "download-json", href: `/api/runs/${index}/genomes/${number}.learned.json`, download: `genome_${number}.learned.json`, text: "Download learned checkpoint" })
+            : null,
           h("button", { type: "button", text: "Close", onclick: () => (location.hash = `#/run/${index}`) })
         ),
         h(
@@ -2880,11 +2885,14 @@
       return graph;
     }
 
-    function renderCommands(number, commands) {
+    function renderCommands(number, commands, hasLearnedCheckpoint = false) {
       return [
         ...Object.entries(commands).map(([name, command]) => [h("h3", { text: name }), h("div", { class: "command" }, h("pre", { text: command }), copyButton(command))]).flat(),
         h("h3", { text: "Genome JSON" }),
         h("a", { href: `/api/runs/${index}/genomes/${number}.json`, download: `genome_${number}.json`, text: `Download genome_${number}.json` }),
+        hasLearnedCheckpoint
+          ? h("a", { href: `/api/runs/${index}/genomes/${number}.learned.json`, download: `genome_${number}.learned.json`, text: `Download genome_${number}.learned.json` })
+          : null,
       ];
     }
 

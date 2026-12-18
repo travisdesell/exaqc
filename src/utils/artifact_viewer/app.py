@@ -263,6 +263,16 @@ def create_app(viewer: ArtifactViewer, mcp_server: Any | None = None) -> Starlet
         body = viewer.genome_json(request.path_params["run"], genome_number)
         return _bytes(body, "application/json", filename=f"genome_{genome_number}.json")
 
+    def api_genome_learned_json(request: Request) -> Response:
+        """Serves a Baldwinian genome's trained checkpoint as a download."""
+        genome_number = request.path_params["genome"]
+        body = viewer.genome_learned_json(request.path_params["run"], genome_number)
+        return _bytes(
+            body,
+            "application/json",
+            filename=f"genome_{genome_number}.learned.json",
+        )
+
     def api_genome_image(request: Request) -> Response:
         """Serves a genome's rendered diagram or training plot.
 
@@ -490,6 +500,10 @@ def create_app(viewer: ArtifactViewer, mcp_server: Any | None = None) -> Starlet
         Route("/api/runs/{run:int}/operators", api_operators),
         Route("/api/runs/{run:int}/compare", api_compare),
         Route("/api/runs/{run:int}/genomes/{genome:int}.json", api_genome_json),
+        Route(
+            "/api/runs/{run:int}/genomes/{genome:int}.learned.json",
+            api_genome_learned_json,
+        ),
         Route("/api/runs/{run:int}/genomes/{genome:int}/{kind}.png", api_genome_image),
         Route("/api/runs/{run:int}/genomes/{genome:int}/ancestry", api_ancestry),
         Route("/api/runs/{run:int}/annotations", api_annotations),

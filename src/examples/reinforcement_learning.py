@@ -381,6 +381,7 @@ def main() -> None:
             task="reinforcement_learning",
             task_target=args.env,
             restarting=restart_state is not None,
+            inheritance_mode=args.inheritance_mode,
         )
 
         if restart_state is not None:
@@ -393,6 +394,7 @@ def main() -> None:
         build_exaqc=build_exaqc,
         run_for=run_for,
         timing_report_every=args.timing_report_every,
+        inheritance_mode=args.inheritance_mode,
     )
 
 
