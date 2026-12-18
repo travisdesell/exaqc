@@ -1557,8 +1557,10 @@ instance **CRN** is the `--instance`).
   one batched job and compare the decoded *actions* hardware-vs-simulator across
   the states the policy actually visits.
 - **`scripts/rollout_on_ibm_hardware.py`** — a closed-loop RL rollout with every
-  action chosen by the QPU (in a Runtime `Session`), streaming a per-step CSV and
-  rendering a GIF; `--simulate` runs the identical loop on the local simulator.
+  action chosen by the QPU (in a Runtime `Session`), streaming a per-step CSV
+  with each step's job ID and timing, then rendering a GIF by replaying the
+  recorded actions locally; `--simulate` runs the identical loop on the local
+  simulator, and `--replay_csv` re-renders an earlier rollout's CSV.
 
 #### Running the hardware probes
 
@@ -1571,6 +1573,7 @@ What each mode touches:
 | Mode | Contacts IBM? | Uses QPU time? |
 |------|---------------|----------------|
 | `rollout_on_ibm_hardware.py --simulate` | no (fully offline, no credentials) | no |
+| `rollout_on_ibm_hardware.py --replay_csv` | no (fully offline, no credentials) | no |
 | `--verify_only` | yes (authenticates, lists backends) | no |
 | dry run (no `--submit`) | yes (fetches the device to transpile for it) | no |
 | `--submit` | yes | **yes** |
@@ -1622,9 +1625,15 @@ python scripts/spot_check_on_ibm_hardware.py --genome_json <genome>.json \
 
 **6. Closed-loop rollout on hardware.** One QPU job per step, so this is by far
 the most QPU-intensive probe. It runs until the episode ends, `--max_steps` is
-reached, or the device refuses a job; set `--budget_seconds` to cap it. Each
-step is appended to the CSV as it happens, so a stopped run keeps its partial
-trajectory:
+reached, the device refuses a job, or the script's total running time passes
+`--max_time` minutes (default 5; `0` removes the limit). That time counts from
+when the script starts, so it includes the imports, the simulator reference,
+connecting and transpiling, and every step. It is checked at the end of each
+step, so the step in progress always finishes, and the GIF and job metrics are
+written afterwards as usual (the final log line gives the script's total
+elapsed time, including them). `--budget_seconds` also caps the estimated QPU
+seconds. Each step is appended to the CSV as it happens, so a stopped run keeps
+its partial trajectory:
 
 ```
 python -u scripts/rollout_on_ibm_hardware.py --genome_json <genome>.json \
@@ -1632,10 +1641,48 @@ python -u scripts/rollout_on_ibm_hardware.py --genome_json <genome>.json \
     --output outputs/hardware_rollout.csv --output_gif outputs/hardware_rollout.gif
 ```
 
+On real hardware a step takes several seconds, so the default five-minute limit
+stops a long episode after a few dozen steps; pass `--max_time 0` (or a larger
+number of minutes) for a full rollout. The same limit applies to `--simulate`.
+
+Besides the reward, return and action, each CSV row records the step's
+`job_id` and where its wall-clock time went: `prepare_s` (encoding the
+observation and binding it into the circuit), `submit_s` (sending the job),
+`result_wait_s` (waiting for the result), `local_s` (decoding the action and
+stepping the environment), `gap_s` (the time between the previous circuit's
+result and this one's submission, when the session sits idle) and `step_s`
+(the whole step). The session's `interactive_timeout`, `max_time` and charged
+`usage_time` are logged at the start and end of the rollout. After a hardware
+run, each job's server-side metrics are fetched once and written beside the CSV
+as `<output>_jobs.csv` (for the command above,
+`outputs/hardware_rollout_jobs.csv`): the server's created, running and
+finished timestamps, the time each job spent queued and executing, and its
+quantum seconds. The log then gives the average client overhead per step.
+Fetching takes one request per job; `--skip_job_metrics` skips it.
+
+The environment is not rendered during the rollout, so rendering does not slow
+the steps down. Afterwards the recorded actions are replayed locally from the
+same seed to render the GIF, and the replay's rewards are checked against the
+recorded ones; a mismatch is logged as a warning.
+
 Leaving out `--backend` picks the least busy device. By default the rollout
 replays the genome's recorded evaluation seed and `max_steps`, so its return is
 directly comparable to the simulator's; `--seed` and `--max_steps` override
 them. Each script takes `--help` for its full argument list.
+
+**7. Re-render an earlier rollout** from its CSV, with no QPU, credentials or
+circuit evaluations. Give the same genome, and the same `--seed` if the rollout
+used one:
+
+```
+python -u scripts/rollout_on_ibm_hardware.py --genome_json <genome>.json \
+    --replay_csv outputs/hardware_rollout.csv \
+    --output_gif outputs/hardware_rollout_replay.gif
+```
+
+CSVs written before actions were saved at full precision store them rounded to
+six decimals, so in a long chaotic episode (such as Walker2d) the replay can
+drift from the recorded run; the warning gives the step where it diverges.
 
 ---
 

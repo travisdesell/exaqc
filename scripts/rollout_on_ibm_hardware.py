@@ -4,10 +4,27 @@ Runs the evolved policy in its environment with **every action chosen by a real
 QPU**: each step binds the current observation into the circuit, runs it in a
 Qiskit Runtime ``Session`` (so the QPU stays reserved between steps rather than
 re-queuing), decodes the measured distribution into an action, and steps the
-environment -- until the episode ends, ``--max_steps`` is reached, or the device
-refuses a job (e.g. the allocation runs out). Every step is appended to the
-``--output`` CSV immediately and logged as it happens, so a partial trajectory
-is never lost if the run stops early.
+environment -- until the episode ends, ``--max_steps`` is reached, the device
+refuses a job (e.g. the allocation runs out), or the script's total running
+time passes ``--max_time`` minutes. That limit counts everything since the
+script started (imports, the simulator reference, connecting and transpiling,
+and every step) and is checked at the end of each step, so the step in
+progress always finishes before the rollout stops. Every step is appended to
+the ``--output`` CSV immediately and logged as it happens, so a partial
+trajectory is never lost if the run stops early.
+
+Each CSV row also records the step's job ID and where its wall-clock time went
+(preparing the inputs, submitting, waiting for the result, local work, and the
+idle gap since the previous circuit). After a hardware run, each job's
+server-side metrics (queue and execution time, quantum seconds) are fetched
+once and written beside the CSV as ``<output>_jobs.csv``, unless
+``--skip_job_metrics`` is given.
+
+The environment is not rendered during the rollout, so rendering never delays
+the next QPU job. Instead, the recorded actions are replayed from the same seed
+afterwards to render the GIF, and the replay's rewards are checked against the
+recorded ones. ``--replay_csv`` does the same for an existing trajectory CSV,
+with no QPU, credentials or circuit evaluations.
 
 To compare apples-to-apples with the simulator, the rollout mirrors the config
 the genome was *evaluated* under -- its recorded eval seed, ``max_steps``,
@@ -32,8 +49,15 @@ import argparse
 import csv
 import os
 import sys
+import time
+from datetime import datetime
+from typing import Any
 
 import numpy as np
+
+#: When the script started (``time.monotonic()``), taken before the heavy imports
+#: below so ``--max_time`` measures the script's whole running time.
+SCRIPT_START: float = time.monotonic()
 
 # MuJoCo needs an offscreen GL backend to render frames on a headless host;
 # default to EGL unless the environment already chose one.
@@ -63,6 +87,40 @@ from src.utils.genome_archive import (  # noqa: E402
     check_genome_source_arguments,
     load_genome_dict,
 )
+
+#: Columns of the per-step trajectory CSV. The first five are what earlier
+#: versions wrote, so older CSVs still replay with ``--replay_csv``.
+TRAJECTORY_COLUMNS: list[str] = [
+    "step",
+    "reward",
+    "return",
+    "qpu_seconds_est",
+    "action",
+    "job_id",
+    "prepare_s",
+    "submit_s",
+    "result_wait_s",
+    "local_s",
+    "gap_s",
+    "step_s",
+]
+
+#: Columns of the per-job server metrics CSV written after a hardware rollout.
+JOB_METRICS_COLUMNS: list[str] = [
+    "step",
+    "job_id",
+    "created",
+    "running",
+    "finished",
+    "server_queue_s",
+    "server_run_s",
+    "quantum_seconds",
+    "client_step_s",
+]
+
+#: Largest per-step reward difference a replay may show and still count as
+#: reproducing the recorded run (the trajectory CSV stores rewards to 4 decimals).
+REPLAY_REWARD_TOLERANCE: float = 1e-3
 
 
 def greedy_env_action(
@@ -101,39 +159,29 @@ def greedy_env_action(
     return to_env_action(action_tensor, environment)
 
 
-def quick_usage(job: "object") -> float | None:
-    """Reads a job's QPU usage once, without retrying.
-
-    The retrying reader is too slow to call every step; this takes a single
-    best-effort reading, returning ``None`` if the value is not yet populated (in
-    which case the caller falls back to the per-step estimate).
+def deadline_passed(deadline: float | None) -> bool:
+    """Reports whether a ``time.monotonic()`` deadline has been reached.
 
     Args:
-        job: A completed runtime job.
+        deadline: The deadline as a ``time.monotonic()`` value, or ``None`` when
+            there is no time limit.
 
     Returns:
-        QPU seconds if available and positive, else ``None``.
+        ``True`` if there is a deadline and it has passed, else ``False``.
     """
 
-    try:
-        usage = job.usage()
-        if isinstance(usage, (int, float)) and usage > 0:
-            return float(usage)
-        if isinstance(usage, dict):
-            for key in ("quantum_seconds", "seconds"):
-                if usage.get(key):
-                    return float(usage[key])
-    except Exception:  # noqa: BLE001
-        pass
-    return None
+    return deadline is not None and time.monotonic() >= deadline
 
 
-def action_to_str(action: "object") -> str:
+def action_to_str(action: Any) -> str:
     """Serializes an action to a single CSV cell.
 
     A discrete action (int) or a continuous action (array) both become a
     space-separated string, so the trajectory can be replayed deterministically
-    later (same env + seed + actions) to re-render it with no QPU cost.
+    later (same env + seed + actions) to re-render it with no QPU cost. Values
+    are written with nine significant digits, enough to reproduce a ``float32``
+    action exactly: a rounded action would make a long replay drift from the
+    recorded run.
 
     Args:
         action: The action taken (an int or a 1-D float array).
@@ -143,7 +191,367 @@ def action_to_str(action: "object") -> str:
     """
 
     values = np.atleast_1d(np.asarray(action))
-    return " ".join(f"{float(value):.6f}" for value in values)
+    return " ".join(f"{float(value):.9g}" for value in values)
+
+
+def parse_action(text: str, environment: RLEnvironment) -> Any:
+    """Parses an action cell written by :func:`action_to_str`.
+
+    Args:
+        text: The space-separated action cell from a trajectory CSV.
+        environment: The environment, which decides whether the action is
+            continuous or discrete.
+
+    Returns:
+        A ``float32`` array for a continuous environment, or an ``int`` for a
+        discrete one, in the format ``env.step`` expects.
+
+    Raises:
+        ValueError: If ``text`` holds no values or a value that is not a number,
+            or more than one value for a discrete environment.
+    """
+
+    values = [float(value) for value in text.split()]
+    if not values:
+        raise ValueError("empty action cell")
+    if environment.continuous:
+        return np.asarray(values, dtype=np.float32)
+    if len(values) != 1:
+        raise ValueError(f"a discrete action has one value, got {text!r}")
+    return int(round(values[0]))
+
+
+def read_trajectory_csv(
+    path: str, environment: RLEnvironment
+) -> tuple[list[Any], list[float]]:
+    """Reads the actions and rewards from a rollout's trajectory CSV.
+
+    Only the ``action`` and ``reward`` columns are read, so CSVs written before
+    the timing columns existed can be replayed too.
+
+    Args:
+        path: The trajectory CSV written by a rollout.
+        environment: The environment the rollout ran in.
+
+    Returns:
+        A tuple ``(actions, rewards)`` in step order.
+
+    Raises:
+        ValueError: If the CSV has no ``action`` or ``reward`` column, or an
+            action cell cannot be parsed.
+    """
+
+    actions: list[Any] = []
+    rewards: list[float] = []
+    with open(path, newline="") as csv_file:
+        reader = csv.DictReader(csv_file)
+        missing = {"action", "reward"} - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"{path} is missing column(s): {sorted(missing)}")
+        for row in reader:
+            actions.append(parse_action(row["action"], environment))
+            rewards.append(float(row["reward"]))
+    return actions, rewards
+
+
+def replay_actions(
+    environment: RLEnvironment, seed: int, actions: list[Any], render: bool
+) -> tuple[list[np.ndarray], list[float]]:
+    """Replays recorded actions in a new environment, optionally rendering it.
+
+    Resetting with the same seed and taking the same actions reproduces the
+    recorded episode without running the circuit, so the animation can be
+    rendered after the rollout instead of slowing down every step of it.
+
+    Args:
+        environment: The :class:`RLEnvironment` to replay in.
+        seed: The reset seed the recorded rollout used.
+        actions: The actions taken, in the format ``env.step`` expects.
+        render: Whether to capture an ``rgb_array`` frame after the reset and
+            after each step.
+
+    Returns:
+        A tuple ``(frames, rewards)``: the captured frames (empty when ``render``
+        is false) and each replayed step's reward. The replay stops early if the
+        episode ends before ``actions`` runs out.
+    """
+
+    import gymnasium as gym
+
+    gym_env = gym.make(
+        environment.env_id,
+        render_mode="rgb_array" if render else None,
+        **(environment.env_kwargs or {}),
+    )
+    frames: list[np.ndarray] = []
+    rewards: list[float] = []
+    try:
+        gym_env.reset(seed=seed)
+        if render:
+            frames.append(np.asarray(gym_env.render()))
+        for action in actions:
+            _, reward, terminated, truncated, _ = gym_env.step(action)
+            rewards.append(float(reward))
+            if render:
+                frames.append(np.asarray(gym_env.render()))
+            if terminated or truncated:
+                break
+    finally:
+        gym_env.close()
+    return frames, rewards
+
+
+def first_reward_divergence(
+    recorded: list[float],
+    replayed: list[float],
+    tolerance: float = REPLAY_REWARD_TOLERANCE,
+) -> int | None:
+    """Finds the first step where a replay stops matching the recorded rewards.
+
+    Args:
+        recorded: The rewards recorded during the rollout.
+        replayed: The rewards the replay produced.
+        tolerance: The largest absolute difference that still counts as a match.
+
+    Returns:
+        The index of the first step whose rewards differ by more than
+        ``tolerance``, or where one sequence ends before the other; ``None`` if
+        the two match throughout.
+    """
+
+    for index, (recorded_reward, replayed_reward) in enumerate(zip(recorded, replayed)):
+        if abs(recorded_reward - replayed_reward) > tolerance:
+            return index
+    if len(recorded) != len(replayed):
+        return min(len(recorded), len(replayed))
+    return None
+
+
+def render_replay(
+    environment: RLEnvironment,
+    seed: int,
+    actions: list[Any],
+    recorded_rewards: list[float],
+    output_gif: str,
+    fps: int,
+) -> None:
+    """Renders a recorded rollout to a GIF by replaying its actions.
+
+    Warns if the replay's rewards diverge from the recorded ones (for example a
+    different seed, or an older CSV whose rounded actions drift over a long
+    episode), since from that step on the animation no longer shows the
+    recorded run.
+
+    Args:
+        environment: The :class:`RLEnvironment` the rollout ran in.
+        seed: The reset seed the rollout used.
+        actions: The actions taken, in the format ``env.step`` expects.
+        recorded_rewards: The reward recorded for each action.
+        output_gif: Destination ``.gif`` path.
+        fps: GIF frame rate.
+
+    Returns:
+        None. Writes the GIF to ``output_gif`` and logs whether the replay
+        reproduced the recorded rewards.
+    """
+
+    started = time.perf_counter()
+    frames, replayed = replay_actions(environment, seed, actions, render=True)
+    divergence = first_reward_divergence(recorded_rewards, replayed)
+    if divergence is None:
+        logger.info(f"replay reproduced all {len(replayed)} recorded rewards")
+    else:
+        logger.warning(
+            f"replay diverges from the recorded rewards at step {divergence}; the "
+            "GIF does not show the recorded run from there on (check --seed)"
+        )
+    os.makedirs(os.path.dirname(output_gif) or ".", exist_ok=True)
+    save_gif(frames, output_gif, fps=fps)
+    logger.info(f"rendered the replay in {time.perf_counter() - started:.1f}s")
+
+
+def jobs_csv_path(output: str) -> str:
+    """Returns the per-job metrics CSV path for a trajectory CSV path.
+
+    Args:
+        output: The trajectory CSV path (``--output``).
+
+    Returns:
+        ``output`` with ``_jobs`` inserted before its extension, e.g.
+        ``outputs/hardware_rollout_jobs.csv``.
+    """
+
+    root, extension = os.path.splitext(output)
+    return f"{root}_jobs{extension or '.csv'}"
+
+
+def timestamp_seconds(value: Any) -> float | None:
+    """Converts an ISO-8601 timestamp from a job's metrics to POSIX seconds.
+
+    Args:
+        value: The timestamp string, or ``None`` if the server gave none.
+
+    Returns:
+        Seconds since the epoch, or ``None`` if ``value`` is missing or cannot
+        be parsed.
+    """
+
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)).timestamp()
+    except ValueError:
+        return None
+
+
+def interval(start: float | None, end: float | None) -> float | None:
+    """Returns the seconds between two optional times.
+
+    Args:
+        start: The start time in seconds, or ``None``.
+        end: The end time in seconds, or ``None``.
+
+    Returns:
+        ``end - start``, or ``None`` if either is missing.
+    """
+
+    if start is None or end is None:
+        return None
+    return end - start
+
+
+def format_seconds(value: float | None) -> str:
+    """Formats an optional duration for a CSV cell.
+
+    Args:
+        value: Seconds, or ``None``.
+
+    Returns:
+        The value to three decimals, or an empty string for ``None``.
+    """
+
+    return "" if value is None else f"{value:.3f}"
+
+
+def mean_or_none(values: list[float]) -> float | None:
+    """Returns the mean of a list, or ``None`` for an empty one.
+
+    Args:
+        values: The values to average.
+
+    Returns:
+        Their mean, or ``None`` if ``values`` is empty.
+    """
+
+    return sum(values) / len(values) if values else None
+
+
+def log_session_details(session: Any, when: str) -> None:
+    """Logs a Runtime session's state, limits and usage so far.
+
+    Diagnostic only: a failure to read the details is logged, never raised.
+
+    Args:
+        session: The open :class:`qiskit_ibm_runtime.Session`.
+        when: Label for the log line, e.g. ``"start"`` or ``"end"``.
+
+    Returns:
+        None. Logs the session's ID, state, interactive and maximum timeouts,
+        and the usage time it has been charged.
+    """
+
+    try:
+        details = session.details() or {}
+    except Exception as error:  # noqa: BLE001 - diagnostics must not stop a run
+        logger.warning(f"could not read session details ({when}): {error}")
+        return
+    logger.info(
+        f"session {details.get('id') or session.session_id} ({when}): "
+        f"state={details.get('state')}, mode={details.get('mode')}, "
+        f"interactive_timeout={details.get('interactive_timeout')}s, "
+        f"max_time={details.get('max_time')}s, "
+        f"usage_time={details.get('usage_time')}s"
+    )
+
+
+def write_job_metrics(jobs: list[tuple[int, Any, float]], path: str) -> None:
+    """Fetches each hardware job's server-side metrics and writes them to a CSV.
+
+    Runs once after the rollout, so these API requests do not fall inside the
+    timed steps. Each row holds the server's created, running and finished
+    timestamps, the time the job spent queued (``running - created``) and
+    executing (``finished - running``), the quantum seconds the job reports,
+    and the step time measured by the client. The logged summary also gives the
+    average client overhead: the client's step time minus the server's
+    created-to-finished span (upload, result download and local work).
+
+    Args:
+        jobs: ``(step, job, client_step_seconds)`` for each submitted job, in
+            step order.
+        path: Destination CSV path.
+
+    Returns:
+        None. Writes ``path`` and logs a summary. A job whose metrics cannot be
+        fetched gets empty cells and a warning.
+    """
+
+    logger.info(f"fetching server metrics for {len(jobs)} job(s) ...")
+    queue_times: list[float] = []
+    run_times: list[float] = []
+    overheads: list[float] = []
+    quantum_total = 0.0
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", newline="") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(JOB_METRICS_COLUMNS)
+        for index, (step, job, client_step) in enumerate(jobs):
+            try:
+                metrics = job.metrics() or {}
+            except Exception as error:  # noqa: BLE001 - keep the other jobs' rows
+                logger.warning(
+                    f"could not fetch metrics for job {job.job_id()}: {error}"
+                )
+                metrics = {}
+            timestamps = metrics.get("timestamps") or {}
+            created = timestamp_seconds(timestamps.get("created"))
+            running = timestamp_seconds(timestamps.get("running"))
+            finished = timestamp_seconds(timestamps.get("finished"))
+            queue_time = interval(created, running)
+            run_time = interval(running, finished)
+            server_span = interval(created, finished)
+            quantum = (metrics.get("usage") or {}).get("quantum_seconds")
+            if queue_time is not None:
+                queue_times.append(queue_time)
+            if run_time is not None:
+                run_times.append(run_time)
+            if server_span is not None:
+                overheads.append(client_step - server_span)
+            if quantum is not None:
+                quantum_total += float(quantum)
+            writer.writerow(
+                [
+                    step,
+                    job.job_id(),
+                    timestamps.get("created") or "",
+                    timestamps.get("running") or "",
+                    timestamps.get("finished") or "",
+                    format_seconds(queue_time),
+                    format_seconds(run_time),
+                    "" if quantum is None else f"{float(quantum):.3f}",
+                    f"{client_step:.3f}",
+                ]
+            )
+            csv_file.flush()
+            if (index + 1) % 50 == 0:
+                logger.info(f"  fetched {index + 1}/{len(jobs)}")
+
+    logger.info(f"job metrics written to: {path}")
+    logger.info(
+        f"  mean per job: server queue={format_seconds(mean_or_none(queue_times))}s, "
+        f"server run={format_seconds(mean_or_none(run_times))}s, "
+        f"client overhead={format_seconds(mean_or_none(overheads))}s"
+    )
+    logger.info(f"  total quantum seconds reported: {quantum_total:.1f}")
 
 
 def simulator_reference(
@@ -226,6 +634,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=3.0,
         help="Per-step QPU estimate, used only for the running tally / optional cap.",
     )
+    parser.add_argument(
+        "--max_time",
+        type=float,
+        default=5.0,
+        help="Limit on the script's total running time in minutes, counted from "
+        "when it starts (default: 5; 0 means no limit). It is checked at the end "
+        "of each rollout step: once the script has run longer than this, the "
+        "rollout stops after the current step, and the GIF and job metrics are "
+        "then written as usual.",
+    )
+    parser.add_argument(
+        "--skip_job_metrics",
+        action="store_true",
+        help="Do not fetch each hardware job's server-side metrics after the "
+        "rollout (one API request per job) into <output>_jobs.csv.",
+    )
+    parser.add_argument(
+        "--replay_csv",
+        default=None,
+        help="Render --output_gif from an existing trajectory CSV by replaying its "
+        "actions from the same seed, then exit. Needs no QPU, credentials or "
+        "circuit evaluations; pass the same --seed the rollout used, if any.",
+    )
     parser.add_argument("--shots", type=int, default=4096, help="Shots per step.")
     parser.add_argument(
         "--optimization_level", type=int, default=1, choices=[0, 1, 2, 3]
@@ -247,7 +678,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--output_gif",
         default="outputs/hardware_rollout.gif",
         help="GIF path for the rendered hardware rollout (empty string to disable "
-        "rendering). Rendering is local and uses no QPU time.",
+        "rendering). It is rendered after the rollout by replaying the recorded "
+        "actions locally, so it uses no QPU time and does not slow the steps.",
     )
     parser.add_argument("--fps", type=int, default=30, help="GIF frame rate.")
     parser.add_argument(
@@ -260,8 +692,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--simulate",
         action="store_true",
         help="Run the identical rollout loop on the exact local simulator instead "
-        "of the QPU (no quantum time). Exercises the full render/log pipeline and "
-        "produces the noiseless reference animation.",
+        "of the QPU (no quantum time). Exercises the full render/log/timing "
+        "pipeline and produces the noiseless reference animation.",
     )
     parser.add_argument("--logging_level", default="INFO")
     return parser
@@ -271,10 +703,12 @@ def main() -> None:
     """Runs the hardware rollout per the parsed arguments.
 
     Returns:
-        None. Logs each step's reward and the running return/QPU tally, writes
-        the trajectory to ``--output`` incrementally, and prints a final summary
-        comparing the hardware return to the exact-simulator return for the same
-        config.
+        None. Logs each step's reward, timing and the running return/QPU tally,
+        writes the trajectory to ``--output`` incrementally, renders the GIF by
+        replay, writes the per-job metrics CSV after a hardware run, and prints a
+        final summary comparing the hardware return to the exact-simulator return
+        for the same config. With ``--replay_csv`` it only renders that CSV's
+        rollout to ``--output_gif``.
     """
 
     parser = build_parser()
@@ -283,6 +717,13 @@ def main() -> None:
     logger.remove()
     logger.add(sys.stdout, level=args.logging_level)
     check_genome_source_arguments(parser, args)
+    if args.max_time < 0:
+        parser.error("--max_time must be 0 (no limit) or a positive number of minutes")
+    if args.replay_csv and not args.output_gif:
+        parser.error("--replay_csv renders to --output_gif, which must not be empty")
+    # The limit covers the script's whole running time, so it counts from the
+    # module-level SCRIPT_START (taken before the heavy imports), not from here.
+    deadline = SCRIPT_START + args.max_time * 60.0 if args.max_time > 0 else None
 
     serialized = load_genome_dict(args.genome_json, args.archive, args.genome_number)
     genome = CircuitGenome.from_dict(serialized)
@@ -320,6 +761,15 @@ def main() -> None:
         f"config: backend={run_target}, seed={seed}, max_steps={max_steps}, "
         f"greedy=True, env_kwargs={environment.env_kwargs or {}}"
     )
+
+    if args.replay_csv:
+        # Re-render an existing rollout: no circuit, QPU or credentials needed.
+        actions, recorded_rewards = read_trajectory_csv(args.replay_csv, environment)
+        logger.info(f"replaying {len(actions)} recorded actions from {args.replay_csv}")
+        render_replay(
+            environment, seed, actions, recorded_rewards, args.output_gif, args.fps
+        )
+        return
 
     # Exact simulator reference for the identical episode (local, no QPU).
     sim_return, sim_steps = simulator_reference(genome, environment, seed, max_steps)
@@ -393,19 +843,21 @@ def main() -> None:
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     output_file = open(args.output, "w", newline="")
     writer = csv.writer(output_file)
-    writer.writerow(["step", "reward", "return", "qpu_seconds_est", "action"])
+    writer.writerow(TRAJECTORY_COLUMNS)
     output_file.flush()
 
-    # Rendering is local (no QPU); capture frames to a GIF unless disabled.
-    capture = bool(args.output_gif)
-    render_mode = "rgb_array" if capture else None
-    frames: list[np.ndarray] = []
-    gym_env = gym.make(
-        environment.env_id, render_mode=render_mode, **(environment.env_kwargs or {})
-    )
+    # The live environment is never rendered, so rendering cannot delay the next
+    # QPU job; the GIF is rendered afterwards by replaying the recorded actions.
+    gym_env = gym.make(environment.env_id, **(environment.env_kwargs or {}))
     observation, _ = gym_env.reset(seed=seed)
-    if capture:
-        frames.append(np.asarray(gym_env.render()))
+    actions: list[Any] = []
+    rewards: list[float] = []
+    jobs: list[tuple[int, Any, float]] = []
+    step_times: list[float] = []
+    wait_times: list[float] = []
+    previous_circuit_end: float | None = None
+    gif_written = False
+    metrics_written = False
     episode_return = 0.0
     qpu_estimate = 0.0
     steps_taken = 0
@@ -416,6 +868,8 @@ def main() -> None:
             sampler = None if simulate else SamplerV2(mode=session)
             where = "local simulator" if simulate else backend.name
             logger.info(f"starting rollout on {where} ...")
+            if not simulate:
+                log_session_details(session, "start")
 
             for step in range(max_steps):
                 if (
@@ -427,9 +881,14 @@ def main() -> None:
                     stop_reason = "reached QPU budget cap"
                     break
 
+                step_start = time.perf_counter()
                 quantum_inputs = quantum_inputs_for(genome, environment, observation)
+                job_id = ""
+                submit_seconds = 0.0
 
                 if simulate:
+                    prepare_seconds = time.perf_counter() - step_start
+                    circuit_start = time.perf_counter()
                     with torch.no_grad():
                         probabilities = (
                             genome.hybrid_model.quantum_layer(
@@ -438,40 +897,58 @@ def main() -> None:
                             .squeeze(0)
                             .numpy()
                         )
-                    measured = None
+                    circuit_end = time.perf_counter()
+                    wait_seconds = circuit_end - circuit_start
                 else:
                     isa_step = isa_weighted.assign_parameters(
                         dict(zip(genome.qiskit_input_vector, quantum_inputs))
                     )
+                    prepare_seconds = time.perf_counter() - step_start
+                    circuit_start = time.perf_counter()
                     try:
                         job = sampler.run([isa_step], shots=args.shots)
+                        job_id = job.job_id()
+                        submitted = time.perf_counter()
+                        submit_seconds = submitted - circuit_start
                         result = job.result()
                     except Exception as error:  # noqa: BLE001 - device/alloc failure
                         stop_reason = f"device refused/failed at step {step}: {error}"
                         logger.warning(stop_reason)
                         break
+                    circuit_end = time.perf_counter()
+                    wait_seconds = circuit_end - submitted
                     counts = getattr(
                         result[0].data, QISKIT_CLASSICAL_REGISTER_NAME
                     ).get_counts()
                     probabilities = probe.counts_to_distribution(
                         counts, genome.n_quantum_outputs()
                     )
-                    measured = quick_usage(job)
+                    qpu_estimate += args.est_qpu_seconds_per_step
 
+                # Idle time between the previous circuit's result and this
+                # circuit's submission: on hardware, the session sits idle for
+                # this long, to compare against its interactive_timeout.
+                gap_seconds = (
+                    0.0
+                    if previous_circuit_end is None
+                    else circuit_start - previous_circuit_end
+                )
+                previous_circuit_end = circuit_end
+
+                local_start = time.perf_counter()
                 action = greedy_env_action(genome, probabilities, environment)
-
                 observation, reward, terminated, truncated, _ = gym_env.step(action)
+                local_seconds = time.perf_counter() - local_start
+                step_seconds = time.perf_counter() - step_start
+
                 episode_return += float(reward)
                 steps_taken += 1
-                if capture:
-                    frames.append(np.asarray(gym_env.render()))
-
+                actions.append(action)
+                rewards.append(float(reward))
+                step_times.append(step_seconds)
+                wait_times.append(wait_seconds)
                 if not simulate:
-                    qpu_estimate += (
-                        measured
-                        if measured is not None
-                        else args.est_qpu_seconds_per_step
-                    )
+                    jobs.append((step, job, step_seconds))
 
                 writer.writerow(
                     [
@@ -480,26 +957,55 @@ def main() -> None:
                         f"{episode_return:.4f}",
                         f"{qpu_estimate:.1f}",
                         action_to_str(action),
+                        job_id,
+                        f"{prepare_seconds:.4f}",
+                        f"{submit_seconds:.4f}",
+                        f"{wait_seconds:.4f}",
+                        f"{local_seconds:.4f}",
+                        f"{gap_seconds:.4f}",
+                        f"{step_seconds:.4f}",
                     ]
                 )
                 output_file.flush()
                 logger.info(
                     f"step {step:04d}: reward={float(reward):+.3f} "
-                    f"return={episode_return:.1f} qpu~{qpu_estimate:.0f}s"
+                    f"return={episode_return:.1f} wait={wait_seconds:.2f}s "
+                    f"step={step_seconds:.2f}s qpu~{qpu_estimate:.0f}s "
+                    f"elapsed={time.monotonic() - SCRIPT_START:.1f}s"
+                    + (f" job={job_id}" if job_id else "")
                 )
 
                 if terminated or truncated:
                     stop_reason = "episode ended"
                     break
+                # --max_time is the script's total running time, checked only
+                # here, at the end of a step, so a step is never cut off midway.
+                if deadline_passed(deadline):
+                    stop_reason = (
+                        f"reached --max_time ({args.max_time:g} min) after "
+                        f"{time.monotonic() - SCRIPT_START:.1f}s"
+                    )
+                    break
+
+            if not simulate:
+                log_session_details(session, "end")
     finally:
         output_file.close()
-        if capture and frames:
+        gym_env.close()
+        if args.output_gif and actions:
             try:
-                os.makedirs(os.path.dirname(args.output_gif) or ".", exist_ok=True)
-                save_gif(frames, args.output_gif, fps=args.fps)
+                render_replay(
+                    environment, seed, actions, rewards, args.output_gif, args.fps
+                )
+                gif_written = True
             except Exception as error:  # noqa: BLE001 - don't lose data on render fail
                 logger.warning(f"could not save GIF: {error}")
-        gym_env.close()
+        if jobs and not args.skip_job_metrics:
+            try:
+                write_job_metrics(jobs, jobs_csv_path(args.output))
+                metrics_written = True
+            except Exception as error:  # noqa: BLE001 - the trajectory is already saved
+                logger.warning(f"could not write job metrics: {error}")
 
     run_label = "simulator" if args.simulate else "hardware"
     logger.info("=" * 60)
@@ -513,10 +1019,23 @@ def main() -> None:
         f"  recorded eval_return_mean: "
         f"{(genome.fitness or {}).get('eval_return_mean')}"
     )
+    if step_times:
+        logger.info(
+            f"  mean step time: {mean_or_none(step_times):.2f}s "
+            f"(waiting for the circuit: {mean_or_none(wait_times):.2f}s); "
+            f"total {sum(step_times) / 60.0:.1f} min"
+        )
+    elapsed = time.monotonic() - SCRIPT_START
+    logger.info(
+        f"  elapsed since the script started: {elapsed:.1f}s "
+        f"({elapsed / 60.0:.1f} min, including the GIF and job metrics)"
+    )
     if not args.simulate:
         logger.info(f"  estimated QPU used: ~{qpu_estimate:.0f}s")
     logger.info(f"  trajectory written to: {args.output}")
-    if args.output_gif:
+    if metrics_written:
+        logger.info(f"  job metrics written to: {jobs_csv_path(args.output)}")
+    if gif_written:
         logger.info(f"  rollout animation written to: {args.output_gif}")
 
 
