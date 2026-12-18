@@ -24,6 +24,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -115,12 +116,16 @@ def _find_launcher() -> list[str] | str:
     )
 
 
-def run_search(out_dir: Path, number_genomes: int) -> subprocess.CompletedProcess[str]:
+def run_search(
+    out_dir: Path, number_genomes: int, extra: Sequence[str] = ()
+) -> subprocess.CompletedProcess[str]:
     """Runs the driver under ``mpiexec``, continuing whatever is in ``out_dir``.
 
     Args:
         out_dir: The run's output directory.
         number_genomes: The total the run should end up having evaluated.
+        extra: Further driver flags, each taking a single value, such as
+            ``("--restart", "never")``.
 
     Returns:
         The finished process, with its output captured.
@@ -144,6 +149,7 @@ def run_search(out_dir: Path, number_genomes: int) -> subprocess.CompletedProces
             "3",
             # the strategy flags above take any number of values, so a flag that
             # takes exactly one has to end the list before the sub-command
+            *extra,
             "--out_dir",
             str(out_dir),
             "--number_genomes",
@@ -262,6 +268,28 @@ def test_requeueing_a_finished_distributed_run_stops_cleanly(tmp_path) -> None:
     assert unchanged["numbers"] == finished["numbers"]
     assert unchanged["insertions"] == finished["insertions"]
     assert unchanged["restarts"] == 0
+
+
+def test_a_refused_distributed_run_exits_on_every_rank(tmp_path) -> None:
+    """A run the master refuses to start ends the whole job instead of hanging it.
+
+    Only the master decides whether a run may start, so when it refuses, the
+    workers must be told and exit too; a worker left waiting would hang the job
+    (caught here by the run's timeout).
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    out_dir = tmp_path / "run"
+    assert_ran(run_search(out_dir, number_genomes=4))
+    before = archive_state(out_dir)
+
+    refused = run_search(out_dir, number_genomes=8, extra=("--restart", "never"))
+
+    assert refused.returncode != 0
+    assert "already holds a run" in refused.stderr
+    assert archive_state(out_dir) == before
 
 
 def test_the_driver_records_what_a_restart_needs(tmp_path) -> None:
