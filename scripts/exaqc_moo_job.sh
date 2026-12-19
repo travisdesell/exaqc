@@ -23,7 +23,7 @@
 # settings are not used there).
 #
 #SBATCH -J exaqc_moo
-#SBATCH -t 3-00:00:00
+#SBATCH -t 5-00:00:00
 #SBATCH -A examm-rnn -p tigris
 #SBATCH --nodes=1
 #SBATCH --ntasks=144
@@ -375,9 +375,12 @@ COMMAND=(
     --input_qubits "$INPUT_QUBITS"
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
-    --mutation_strategy uniform 1 3
-    --parent_strategy uniform 5 5
     --qubit_topology "$QUBIT_TOPOLOGY"
+    --epochs "$EPOCHS"
+    --improvement_cutoff "$IMPROVEMENT_CUTOFF"
+    --batch_size "$BATCH_SIZE"
+    --mutation_strategy uniform 1 5
+    --parent_strategy uniform 2 5
     -qim "$QIM"
     -qom "$QOM"
     --encoding "$ENCODING"
