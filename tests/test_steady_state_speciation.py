@@ -9,6 +9,8 @@ import pytest
 
 from loguru import logger
 
+from src.circuits.circuit import CircuitGenome
+from src.circuits.registers import expand_registers
 from src.evolution.steady_state_speciation import Species, SteadyStateSpeciation
 
 
@@ -601,7 +603,7 @@ def test_run_info_records_speciation_config() -> None:
 
 
 def test_parent_metadata_omits_species_id() -> None:
-    """Parent selection stamps crossover_type only; membership is set on insert."""
+    """Parent selection stamps route metadata only; membership is set on insert."""
 
     pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
     pop.insert_genome(compatible(1, 0.1, 0))
@@ -609,7 +611,7 @@ def test_parent_metadata_omits_species_id() -> None:
     _, mutation_meta = pop.get_parent()
     assert mutation_meta == {"crossover_type": "mutation"}
     _, intra_meta = pop.get_parents(2)
-    assert intra_meta == {"crossover_type": "intra"}
+    assert intra_meta == {"crossover_type": "intra", "route_forced": False}
     assert "species_id" not in mutation_meta
     assert "species_id" not in intra_meta
 
@@ -622,6 +624,7 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
     intra.insert_genome(compatible(2, 0.3, 1))
     parents, metadata = intra.get_parents(2)
     assert metadata["crossover_type"] == "intra"
+    assert metadata["route_forced"] is True
     assert len({id(genome) for genome in parents}) == 2
     assert parents[0].fitness["loss"] <= parents[1].fitness["loss"]
 
@@ -636,9 +639,11 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
         mixed.insert_genome(genome)
     parents, metadata = mixed.get_parents(2)
     assert metadata["crossover_type"] == "inter"
+    assert metadata["route_forced"] is False
     assert len(parents) == 2
     three, three_meta = mixed.get_parents(3)
     assert three_meta["crossover_type"] == "inter"
+    assert three_meta["route_forced"] is False
     assert len({id(genome) for genome in three}) == 3
 
     forced_intra = make_pop(inter_species_parent_rate=0.0, rng_seed=1)
@@ -651,6 +656,7 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
         forced_intra.insert_genome(genome)
     _, metadata = forced_intra.get_parents(2)
     assert metadata["crossover_type"] == "intra"
+    assert metadata["route_forced"] is False
 
     tiny = make_pop(inter_species_parent_rate=0.0)
     tiny.insert_genome(compatible(1, 0.1, 0))
@@ -661,6 +667,7 @@ def test_parents_intra_inter_unique_and_unavailable() -> None:
     fragmented.insert_genome(distant(2, 0.2, (10, 20)))
     parents, metadata = fragmented.get_parents(2)
     assert metadata["crossover_type"] == "inter"
+    assert metadata["route_forced"] is False
     assert {genome.genome_number for genome in parents} == {1, 2}
 
     with pytest.raises(ValueError, match="n_parents"):
@@ -700,7 +707,7 @@ def test_intra_parents_require_a_species_large_enough() -> None:
     assert len(pop.species_list) == 2
     for _ in range(30):
         parents, metadata = pop.get_parents(2)
-        assert metadata == {"crossover_type": "intra"}
+        assert metadata == {"crossover_type": "intra", "route_forced": False}
         assert {genome.genome_number for genome in parents} <= large_numbers
         assert parents[0].fitness["loss"] <= parents[1].fitness["loss"]
     assert pop.get_parents(4) == (None, None)
@@ -744,6 +751,210 @@ def test_inter_focal_can_be_a_singleton() -> None:
         assert len({id(genome) for genome in parents}) == 2
     assert 1 in focal_sizes
     assert max(focal_sizes) >= 2
+
+
+def test_one_parent_request_never_mixes_species() -> None:
+    """A one-parent request returns one intra parent even with several species."""
+
+    empty = make_pop(inter_species_parent_rate=1.0, rng_seed=0)
+    assert empty.get_parents(1) == (None, None)
+
+    pop = make_pop(inter_species_parent_rate=1.0, rng_seed=0)
+    pop.insert_genome(compatible(1, 0.1, 0))
+    pop.insert_genome(distant(2, 0.2, (10, 20)))
+    pop.insert_genome(distant(3, 0.3, (30, 40)))
+    assert len(pop.species_list) == 3
+    for _ in range(50):
+        parents, metadata = pop.get_parents(1)
+        assert parents is not None
+        assert len(parents) == 1
+        assert metadata == {"crossover_type": "intra"}
+        assert "route_forced" not in metadata
+
+
+def test_interior_rate_samples_when_both_routes_are_feasible() -> None:
+    """An interior rate draws both routes when each can supply the parents."""
+
+    pop = make_pop(inter_species_parent_rate=0.5, rng_seed=0)
+    for genome in (
+        compatible(1, 0.1, 0),
+        compatible(2, 0.2, 1),
+        distant(3, 0.3, (10, 20)),
+        MockGenome(4, [10, 20], 0.4, enabled=[True, False]),
+    ):
+        pop.insert_genome(genome)
+    assert len(pop.species_list) == 2
+    routes: set[str] = set()
+    for _ in range(80):
+        parents, metadata = pop.get_parents(2)
+        assert parents is not None
+        assert len(parents) == 2
+        assert metadata["route_forced"] is False
+        routes.add(str(metadata["crossover_type"]))
+    assert routes == {"intra", "inter"}
+
+
+def test_interior_rate_forces_the_sole_feasible_route() -> None:
+    """An interior rate uses the only feasible route and marks it forced."""
+
+    fragmented = make_pop(inter_species_parent_rate=0.1, rng_seed=0)
+    fragmented.insert_genome(compatible(1, 0.1, 0))
+    fragmented.insert_genome(distant(2, 0.2, (10, 20)))
+    fragmented.insert_genome(distant(3, 0.3, (30, 40)))
+    for n_parents in (2, 3):
+        parents, metadata = fragmented.get_parents(n_parents)
+        assert parents is not None
+        assert len(parents) == n_parents
+        assert len({id(genome) for genome in parents}) == n_parents
+        assert metadata == {"crossover_type": "inter", "route_forced": True}
+        losses = [genome.fitness["loss"] for genome in parents]
+        assert losses == sorted(losses)
+
+    intra_only = make_pop(inter_species_parent_rate=0.1, rng_seed=0)
+    intra_only.insert_genome(compatible(1, 0.1, 0))
+    intra_only.insert_genome(compatible(2, 0.2, 1))
+    intra_only.insert_genome(compatible(3, 0.3, 2))
+    parents, metadata = intra_only.get_parents(2)
+    assert parents is not None
+    assert len(parents) == 2
+    assert metadata == {"crossover_type": "intra", "route_forced": True}
+
+
+def test_route_coin_is_drawn_only_when_both_routes_are_feasible() -> None:
+    """The inter-species coin is unused unless an interior rate has both routes."""
+
+    class CountingRandom:
+        """Counts ``random`` calls while forwarding other RNG methods.
+
+        Args:
+            rng: The strategy RNG to wrap.
+        """
+
+        def __init__(self, rng: object) -> None:
+            self._rng = rng
+            self.random_calls = 0
+
+        def random(self) -> float:
+            """Draws one unit-interval sample and records the call.
+
+            Returns:
+                The wrapped RNG's next ``random`` value.
+            """
+
+            self.random_calls += 1
+            return self._rng.random()
+
+        def choice(self, seq: list[object]) -> object:
+            """Returns one element from ``seq``.
+
+            Args:
+                seq: Non-empty sequence to sample.
+
+            Returns:
+                One chosen element.
+            """
+
+            return self._rng.choice(seq)
+
+        def sample(self, population: list[object], k: int) -> list[object]:
+            """Returns ``k`` unique elements from ``population``.
+
+            Args:
+                population: Sequence to sample from.
+                k: Number of elements to draw.
+
+            Returns:
+                A new list of sampled elements.
+            """
+
+            return self._rng.sample(population, k)
+
+        def shuffle(self, values: list[object]) -> None:
+            """Shuffles ``values`` in place.
+
+            Args:
+                values: List to shuffle.
+
+            Returns:
+                None. Mutates ``values``.
+            """
+
+            self._rng.shuffle(values)
+
+    both = make_pop(inter_species_parent_rate=0.5, rng_seed=0)
+    both.insert_genome(compatible(1, 0.1, 0))
+    both.insert_genome(compatible(2, 0.2, 1))
+    both.insert_genome(distant(3, 0.3, (10, 20)))
+    both.insert_genome(MockGenome(4, [10, 20], 0.4, enabled=[True, False]))
+    both_rng = CountingRandom(both.rng)
+    both.rng = both_rng  # type: ignore[assignment]
+    both.get_parents(2)
+    assert both_rng.random_calls == 1
+
+    inter_only = make_pop(inter_species_parent_rate=0.1, rng_seed=0)
+    inter_only.insert_genome(compatible(1, 0.1, 0))
+    inter_only.insert_genome(distant(2, 0.2, (10, 20)))
+    inter_rng = CountingRandom(inter_only.rng)
+    inter_only.rng = inter_rng  # type: ignore[assignment]
+    parents, metadata = inter_only.get_parents(2)
+    assert metadata == {"crossover_type": "inter", "route_forced": True}
+    assert parents is not None
+    assert inter_rng.random_calls == 0
+
+    intra_only = make_pop(inter_species_parent_rate=0.1, rng_seed=0)
+    intra_only.insert_genome(compatible(1, 0.1, 0))
+    intra_only.insert_genome(compatible(2, 0.2, 1))
+    intra_rng = CountingRandom(intra_only.rng)
+    intra_only.rng = intra_rng  # type: ignore[assignment]
+    parents, metadata = intra_only.get_parents(2)
+    assert metadata == {"crossover_type": "intra", "route_forced": True}
+    assert parents is not None
+    assert intra_rng.random_calls == 0
+
+
+def _serializable_genome(
+    genome_number: int, metadata: dict[str, object]
+) -> CircuitGenome:
+    """Builds a minimal genome that ``to_dict`` can serialize.
+
+    Args:
+        genome_number: Unique identity for the genome.
+        metadata: Parent-selection metadata to store on the genome.
+
+    Returns:
+        A pennylane genome with empty hyperparameters and fitness.
+    """
+
+    genome = CircuitGenome(
+        genome_number=genome_number,
+        input_qubits=expand_registers({"i": 1}),
+        output_qubits=expand_registers({"i": 1}),
+        target="pennylane",
+        metadata=metadata,
+    )
+    genome.hyperparameters = {}
+    genome.fitness = {"loss": 0.0}
+    return genome
+
+
+def test_route_forced_survives_genome_serialization() -> None:
+    """``route_forced`` round-trips in genome JSON; a missing key still loads."""
+
+    marked = _serializable_genome(1, {"crossover_type": "inter", "route_forced": True})
+    restored = CircuitGenome.from_dict(marked.to_dict())
+    assert restored.metadata["crossover_type"] == "inter"
+    assert restored.metadata["route_forced"] is True
+
+    unmarked = _serializable_genome(
+        2, {"crossover_type": "intra", "route_forced": False}
+    )
+    restored_false = CircuitGenome.from_dict(unmarked.to_dict())
+    assert restored_false.metadata["route_forced"] is False
+
+    legacy = _serializable_genome(3, {"crossover_type": "intra"})
+    restored_legacy = CircuitGenome.from_dict(legacy.to_dict())
+    assert restored_legacy.metadata == {"crossover_type": "intra"}
+    assert "route_forced" not in restored_legacy.metadata
 
 
 def test_species_deletion_repairs_assignment_cursor() -> None:

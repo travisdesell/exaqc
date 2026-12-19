@@ -439,7 +439,12 @@ the same way they do for islands. The archive's `run_info` records a
 `population_cutoff`, `species_threshold`, `circuit_distance`, `w_encoder`,
 `w_circuit`, `w_decoder`, and `inter_species_parent_rate`.
 Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
-`inter` (islands instead use `intra-island` / `inter-island`). The local run
+`inter` (islands instead use `intra-island` / `inter-island`). Multi-parent
+crossover genomes also carry `route_forced`: `true` when feasibility selected
+the only available route for an interior `--inter_species_parent_rate`, or when
+rate `1` fell back to intra-species mating; `false` when both routes were
+feasible or the request used the configured intra-only route at rate `0`.
+One-parent requests and mutations omit the key. The local run
 scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
 a breast-cancer wrapper that also exercises this strategy alongside the others
 is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
@@ -455,7 +460,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 | `--w_encoder` | `1/3` | Weight on the encoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_circuit` | `1/3` | Weight on the circuit distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_decoder` | `1/3` | Weight on the decoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
-| `--inter_species_parent_rate` | `0.1` | Fraction of multi-parent requests that mix two species |
+| `--inter_species_parent_rate` | `0.1` | Probability a multi-parent request mixes species when both intra- and inter-species mating can supply the requested parents. `0` is intra-only. `1` prefers inter-species mating and falls back to intra-species mating when inter-species mating is unavailable. Interior rates use the sole feasible route when the other cannot supply the requested parents |
 
 ### Choosing a population strategy
 

@@ -12,8 +12,13 @@ from a rotating assignment cursor. A species that is already at
 ``max_species_size`` still accepts a join, then drops its worst member; the
 number of species is not capped. Parents are drawn by choosing a focal species
 uniformly from those eligible for the operator (any non-empty species for
-mutation and inter-species crossover; a species with at least the requested
-parent count for intra-species crossover), with a small inter-species rate.
+mutation, one-parent requests, and inter-species crossover; a species with at
+least the requested parent count for intra-species crossover). A one-parent
+request never mixes species. For two or more parents, the inter-species rate
+is used only when both routes can supply the requested count; otherwise the
+sole feasible allowed route is used. Rate 0 is intra-only. Rate 1 prefers
+inter-species mating and falls back to intra-species mating when inter-species
+mating is unavailable.
 Global capacity is ``max_population_size``: after the per-species cap, overflow
 drops the globally worst genome, including the newcomer. This strategy does
 not subclass or modify islands.
@@ -163,7 +168,14 @@ class SteadyStateSpeciation(PopulationStrategy):
             "--inter_species_parent_rate",
             type=float,
             default=0.1,
-            help="Fraction of multi-parent requests that mix two species.",
+            help=(
+                "Probability a multi-parent request mixes species when both "
+                "intra- and inter-species mating can supply the requested "
+                "parents. 0 is intra-only. 1 prefers inter-species mating and "
+                "falls back to intra-species mating when inter-species mating "
+                "is unavailable. Interior rates use the sole feasible route "
+                "when the other cannot supply the requested parents."
+            ),
         )
 
     def __init__(
@@ -200,7 +212,12 @@ class SteadyStateSpeciation(PopulationStrategy):
             w_decoder: Weight on the decoder distance. Ignored for
                 ``"structure"``.
             inter_species_parent_rate: Probability a multi-parent request mixes
-                species, when that path is eligible.
+                species when both intra- and inter-species mating can supply
+                the requested parents. ``0`` is intra-only. ``1`` prefers
+                inter-species mating and falls back to intra-species mating
+                when inter-species mating is unavailable. Interior rates use
+                the sole feasible route when the other cannot supply the
+                requested parents.
             max_species_size: Maximum retained genomes in any one species.
                 ``None`` uses ``max_population_size``. An explicit value must be
                 ``<=`` ``max_population_size``.
@@ -430,20 +447,30 @@ class SteadyStateSpeciation(PopulationStrategy):
     ) -> tuple[list[CircuitGenome] | None, dict[str, object] | None]:
         """Returns ``n_parents`` unique genomes, sorted by fitness.
 
-        Inter-species crossover is attempted first when at least two species
-        are live, the population holds enough genomes, and the inter-species
-        rate draws. Its focal species is any non-empty species. Otherwise the
-        focal species is one with at least ``n_parents`` members. Either focal
-        species is drawn uniformly from that eligible pool.
+        A request for one parent samples a uniformly chosen non-empty species
+        and does not consult ``inter_species_parent_rate``. For two or more
+        parents, intra-species mating needs a species with at least
+        ``n_parents`` members, and inter-species mating needs at least two live
+        species and at least ``n_parents`` genomes in total. Rate ``0`` is
+        intra-only. Rate ``1`` prefers inter-species mating and falls back to
+        intra-species mating when inter-species mating is unavailable. An
+        interior rate samples when both routes are feasible and otherwise uses
+        the sole feasible route. The route coin is drawn only when an interior
+        rate has both routes available.
 
         Args:
             n_parents: Number of parents requested.
             **kwargs: Unused; accepted for the ``PopulationStrategy`` contract.
 
         Returns:
-            Sorted parents and intra/inter metadata (``crossover_type`` only),
-            or ``(None, None)`` when no eligible species can supply them.
-            Species membership is stamped on insert.
+            Sorted parents and metadata, or ``(None, None)`` when no allowed
+            route can supply them. One-parent metadata is
+            ``{"crossover_type": "intra"}``. Multi-parent metadata also
+            includes ``route_forced``: ``True`` when feasibility selected the
+            sole available route for an interior rate, or when rate ``1`` fell
+            back to intra-species mating; ``False`` when both routes were
+            feasible or the request used the configured intra-only route at
+            rate ``0``. Species membership is stamped on insert.
 
         Raises:
             ValueError: If ``n_parents`` is less than 1.
@@ -451,23 +478,54 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         if n_parents < 1:
             raise ValueError("n_parents must be >= 1")
-        total = len(self._all_genomes())
-        inter_ok = (
-            len(self.species_list) >= 2
-            and total >= n_parents
-            and self.rng.random() < self.inter_species_parent_rate
-        )
-        if inter_ok:
+        if n_parents == 1:
             source = self._find_species(1)
             if source is None:
                 return None, None
-            return self._inter_parents(source, n_parents)
+            return [self.rng.choice(source.genomes)], {"crossover_type": "intra"}
+
+        intra_ok = any(
+            len(species.genomes) >= n_parents for species in self.species_list
+        )
+        inter_ok = len(self.species_list) >= 2 and len(self._all_genomes()) >= n_parents
+        rate = self.inter_species_parent_rate
+        use_inter = False
+        route_forced = False
+
+        if rate == 0.0:
+            if not intra_ok:
+                return None, None
+        elif rate == 1.0:
+            if inter_ok:
+                use_inter = True
+            elif intra_ok:
+                route_forced = True
+            else:
+                return None, None
+        elif intra_ok and inter_ok:
+            use_inter = self.rng.random() < rate
+        elif inter_ok:
+            use_inter = True
+            route_forced = True
+        elif intra_ok:
+            route_forced = True
+        else:
+            return None, None
+
+        if use_inter:
+            source = self._find_species(1)
+            if source is None:
+                return None, None
+            parents, metadata = self._inter_parents(source, n_parents)
+            metadata["route_forced"] = route_forced
+            return parents, metadata
+
         source = self._find_species(n_parents)
         if source is None:
             return None, None
         parents = self.rng.sample(source.genomes, n_parents)
         parents.sort(key=cmp_to_key(self.compare))
-        return parents, {"crossover_type": "intra"}
+        return parents, {"crossover_type": "intra", "route_forced": route_forced}
 
     def insert_genome(self, genome: CircuitGenome, **kwargs: object) -> bool:
         """Assigns ``genome`` to a species and enforces capacity limits.
