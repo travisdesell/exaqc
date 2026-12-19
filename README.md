@@ -425,26 +425,17 @@ count for intra-species crossover. There is a small chance of inter-species
 crossover. Offspring are still assigned by examining species in cyclic order.
 Each species holds at most
 `--max_species_size` genomes (joining a full niche drops that species' worst
-member); global capacity is `--max_population_size`. After that local cap,
-overflow drops the globally worst genome, including the newcomer. Equal
-fitness prefers the newer genome. A singleton can be evicted, so a weak niche
-can disappear. The number of live species is not capped. The CLI default
-`--max_species_size` equals `--max_population_size`; cap-based survival
-protection needs a smaller explicit cap.
+member); global capacity is `--max_population_size` (worst non-singleton
+members are preferred for eviction). The number of live species is not capped.
 Species membership is stored on each genome as `metadata["species_id"]`; the
 search archive indexes that as the summary `species` column (alongside `island`
 for island searches) so the dashboard and MCP can filter and color by species
 the same way they do for islands. The archive's `run_info` records a
 `speciation` object with `max_population_size`, `max_species_size`,
-`population_cutoff`, `species_threshold`, `circuit_distance`, `w_encoder`,
-`w_circuit`, `w_decoder`, and `inter_species_parent_rate`.
+`species_threshold`, `circuit_distance`, `w_encoder`, `w_circuit`,
+`w_decoder`, and `inter_species_parent_rate`.
 Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
-`inter` (islands instead use `intra-island` / `inter-island`). Multi-parent
-crossover genomes also carry `route_forced`: `true` when feasibility selected
-the only available route for an interior `--inter_species_parent_rate`, or when
-rate `1` fell back to intra-species mating; `false` when both routes were
-feasible or the request used the configured intra-only route at rate `0`.
-One-parent requests and mutations omit the key. The local run
+`inter` (islands instead use `intra-island` / `inter-island`). The local run
 scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
 a breast-cancer wrapper that also exercises this strategy alongside the others
 is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
@@ -460,7 +451,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 | `--w_encoder` | `1/3` | Weight on the encoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_circuit` | `1/3` | Weight on the circuit distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_decoder` | `1/3` | Weight on the decoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
-| `--inter_species_parent_rate` | `0.1` | Probability a multi-parent request mixes species when both intra- and inter-species mating can supply the requested parents. `0` is intra-only. `1` prefers inter-species mating and falls back to intra-species mating when inter-species mating is unavailable. Interior rates use the sole feasible route when the other cannot supply the requested parents |
+| `--inter_species_parent_rate` | `0.1` | Fraction of multi-parent requests that mix two species |
 
 ### Choosing a population strategy
 
@@ -470,14 +461,12 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
   near-identical fitness and structure. `--islands_to_extinct 0` disables
   extinction entirely, giving fully independent parallel searches; raising it
   increases how aggressively good material is shared.
-- **`steady_state_speciation` partitions one population into species** so
-  parents are drawn from similar circuits. Raise `--species_threshold` to form
-  fewer, broader species; lower it for more, tighter niches. Cap each niche
-  with `--max_species_size` and the whole population with
-  `--max_population_size` (RL speciation jobs default to 15 per species and
-  300 global). Global overflow drops the worst genome, so a weak niche can
-  disappear. The CLI default `--max_species_size` equals
-  `--max_population_size`; a smaller explicit cap is what limits niche size.
+- **`steady_state_speciation` protects structural niches** inside one
+  population: dissimilar circuits can survive together even when a single
+  fitness ranking would wipe them. Raise `--species_threshold` to form fewer,
+  broader species; lower it for more, tighter niches. Cap each niche with
+  `--max_species_size` and the whole population with `--max_population_size`
+  (RL speciation jobs default to 15 per species and 300 global).
 - **Total capacity for islands is `n_islands × max_island_size`.** Keep that in
   the same range as a steady-state population you would otherwise use.
 - **`--topology` trades diversity against spread.** A sparse topology like
