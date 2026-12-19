@@ -349,8 +349,8 @@ def test_assignment_is_cyclic_not_shuffled() -> None:
     assert pop.assignment_species == 1
 
 
-def test_singleton_protection_and_all_singleton_fallback() -> None:
-    """Eviction prefers a non-singleton; all-singletons drop the global worst."""
+def test_global_worst_eviction_can_remove_singletons() -> None:
+    """Global overflow drops the worst genome, including a weak singleton."""
 
     pop = make_pop(max_population_size=3)
     a1 = compatible(1, 0.1, 0)
@@ -361,18 +361,44 @@ def test_singleton_protection_and_all_singleton_fallback() -> None:
     extra = compatible(4, 0.15, 2)
     assert pop.insert_genome(extra)
     retained = {genome.genome_number for genome in pop._all_genomes()}
-    assert 3 in retained
-    assert 2 not in retained
-    assert len(pop._all_genomes()) == 3
+    assert retained == {1, 2, 4}
+    assert 3 not in retained
+    assert len(pop.species_list) == 1
+    assert singleton.metadata.get("removed_reason") == "worse_than_population"
 
     singles = make_pop(max_population_size=3)
     for genome_number, innov in ((1, [1]), (2, [10, 20]), (3, [30, 40])):
         singles.insert_genome(MockGenome(genome_number, innov, float(genome_number)))
+    # A join into the best singleton still overflows, so the worst singleton
+    # leaves and the formerly all-singleton pool can shrink.
+    joined = MockGenome(4, [1, 2], 0.5)
+    assert singles.insert_genome(joined)
+    assert {g.genome_number for g in singles._all_genomes()} == {1, 2, 4}
+    assert len(singles.species_list) == 2
+
+    weak_founder = make_pop(max_population_size=3)
+    for genome_number, innov in ((1, [1]), (2, [10, 20]), (3, [30, 40])):
+        weak_founder.insert_genome(
+            MockGenome(genome_number, innov, float(genome_number))
+        )
     worst_new = MockGenome(4, [50, 60], 9.0)
     # Capacity discard is still recorded so EXAQC can archive it.
-    assert singles.insert_genome(worst_new)
+    assert weak_founder.insert_genome(worst_new)
     assert worst_new.metadata["insert_type"] == "discarded"
-    assert {g.genome_number for g in singles._all_genomes()} == {1, 2, 3}
+    assert worst_new.metadata["discard_reason"] == "worse_than_population"
+    assert {g.genome_number for g in weak_founder._all_genomes()} == {1, 2, 3}
+
+    # Local cap enforcement still runs first: a worse join into a full niche
+    # is discarded as worse_than_species even when the pool is also full.
+    capped = make_pop(max_population_size=2, max_species_size=1)
+    first = distant(1, 0.1, (1, 2))
+    second = distant(2, 0.2, (10, 20))
+    assert capped.insert_genome(first)
+    assert capped.insert_genome(second)
+    worse_join = MockGenome(3, [1, 2, 3], 0.9)
+    assert capped.insert_genome(worse_join)
+    assert worse_join.metadata["discard_reason"] == "worse_than_species"
+    assert {g.genome_number for g in capped._all_genomes()} == {1, 2}
 
 
 def test_capacity_one_keeps_global_best() -> None:

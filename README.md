@@ -425,8 +425,12 @@ count for intra-species crossover. There is a small chance of inter-species
 crossover. Offspring are still assigned by examining species in cyclic order.
 Each species holds at most
 `--max_species_size` genomes (joining a full niche drops that species' worst
-member); global capacity is `--max_population_size` (worst non-singleton
-members are preferred for eviction). The number of live species is not capped.
+member); global capacity is `--max_population_size`. After that local cap,
+overflow drops the globally worst genome, including the newcomer. Equal
+fitness prefers the newer genome. A singleton can be evicted, so a weak niche
+can disappear. The number of live species is not capped. The CLI default
+`--max_species_size` equals `--max_population_size`; cap-based survival
+protection needs a smaller explicit cap.
 Species membership is stored on each genome as `metadata["species_id"]`; the
 search archive indexes that as the summary `species` column (alongside `island`
 for island searches) so the dashboard and MCP can filter and color by species
@@ -461,12 +465,14 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
   near-identical fitness and structure. `--islands_to_extinct 0` disables
   extinction entirely, giving fully independent parallel searches; raising it
   increases how aggressively good material is shared.
-- **`steady_state_speciation` protects structural niches** inside one
-  population: dissimilar circuits can survive together even when a single
-  fitness ranking would wipe them. Raise `--species_threshold` to form fewer,
-  broader species; lower it for more, tighter niches. Cap each niche with
-  `--max_species_size` and the whole population with `--max_population_size`
-  (RL speciation jobs default to 15 per species and 300 global).
+- **`steady_state_speciation` partitions one population into species** so
+  parents are drawn from similar circuits. Raise `--species_threshold` to form
+  fewer, broader species; lower it for more, tighter niches. Cap each niche
+  with `--max_species_size` and the whole population with
+  `--max_population_size` (RL speciation jobs default to 15 per species and
+  300 global). Global overflow drops the worst genome, so a weak niche can
+  disappear. The CLI default `--max_species_size` equals
+  `--max_population_size`; a smaller explicit cap is what limits niche size.
 - **Total capacity for islands is `n_islands × max_island_size`.** Keep that in
   the same range as a steady-state population you would otherwise use.
 - **`--topology` trades diversity against spread.** A sparse topology like
