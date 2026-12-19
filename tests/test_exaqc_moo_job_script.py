@@ -61,6 +61,9 @@ _SETTINGS: tuple[str, ...] = (
     "RL_ALGO",
     "EPISODES",
     "EVAL_EPISODES",
+    "ROLLOUT_STEPS",
+    "PPO_MINIBATCH",
+    "PPO_PASSES",
 )
 
 
@@ -292,6 +295,28 @@ def test_environment_jobs_run_the_rl_search_with_the_ppsn_settings() -> None:
     assert walker.learning_rate == 0.001  # LEARNING_RATE wins over the env's own
     assert walker.episodes == 10
 
+    # PPO batching is passed only when set, and a set rollout wins over the env's
+    assert (args.rollout_steps, args.ppo_minibatch, args.ppo_passes) == (
+        defaults.get_default("rollout_steps"),
+        defaults.get_default("ppo_minibatch"),
+        defaults.get_default("ppo_passes"),
+    )
+    ppo = _parsed_rl(
+        "walker2d",
+        "6",
+        "6",
+        RL_ALGO="ppo",
+        ROLLOUT_STEPS="4096",
+        PPO_MINIBATCH="64",
+        PPO_PASSES="10",
+    )
+    assert (ppo.algo, ppo.rollout_steps, ppo.ppo_minibatch, ppo.ppo_passes) == (
+        "ppo",
+        4096,
+        64,
+        10,
+    )
+
 
 @pytest.mark.parametrize(
     "settings",
@@ -311,6 +336,7 @@ def test_environment_jobs_run_the_rl_search_with_the_ppsn_settings() -> None:
         {"DATASET": "cartpole", "EPISODES": "many"},
         {"DATASET": "cartpole", "EVAL_EPISODES": "-1"},
         {"DATASET": "cartpole", "RL_ALGO": "ppo; ls"},
+        {"DATASET": "cartpole", "PPO_MINIBATCH": "big"},
     ],
 )
 def test_bad_settings_are_rejected(settings: dict[str, str]) -> None:

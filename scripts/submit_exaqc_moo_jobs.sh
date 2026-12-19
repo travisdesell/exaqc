@@ -56,7 +56,8 @@
 #   MAX_POPULATION_SIZE, NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF,
 #   BATCH_SIZE, QIM, QOM, ENCODING, DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR,
 #   TRAINING_SAMPLES, VALIDATION_SAMPLES, TEST_FRACTION, VALIDATION_FRACTION,
-#   TEST_SAMPLES, and for the environments RL_ALGO, EPISODES, EVAL_EPISODES
+#   TEST_SAMPLES, and for the environments RL_ALGO, EPISODES, EVAL_EPISODES,
+#   ROLLOUT_STEPS, PPO_MINIBATCH, PPO_PASSES
 #                    read by the job script (see its comments for defaults) and
 #                    reaching it through sbatch's default environment export,
 #                    so set them on this command line. They do not change the
@@ -64,7 +65,7 @@
 #   N_TASKS          MPI ranks (one master, the rest workers), passed to sbatch
 #                    as --ntasks and --ntasks-per-node (default 144, one node)
 #   TIME_LIMIT       Slurm wall time (D-HH:MM:SS or HH:MM:SS); unset keeps the
-#                    job script's 1 day
+#                    job script's 5 days
 #   ACCOUNT          Slurm account (-A); unset keeps the job script's
 #   LOG_DIR          where Slurm's stdout/stderr go (default ~/logs/exaqc_moo)
 #   ARCHIVE_DIR, VENV
@@ -99,7 +100,7 @@ environment variables (see the comments at the top of this script):
   NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
   DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
   TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, RL_ALGO, EPISODES,
-  EVAL_EPISODES, N_TASKS, TIME_LIMIT, ACCOUNT, LOG_DIR, ARCHIVE_DIR, VENV,
+  EVAL_EPISODES, ROLLOUT_STEPS, PPO_MINIBATCH, PPO_PASSES, N_TASKS, TIME_LIMIT, ACCOUNT, LOG_DIR, ARCHIVE_DIR, VENV,
   DRY_RUN
 USAGE
     exit 2
@@ -169,7 +170,7 @@ case "$ALGORITHM" in
     *) die "ALGORITHM must be nsga2 or nsga3, but found: $ALGORITHM" ;;
 esac
 
-for setting in MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE TRAINING_SAMPLES VALIDATION_SAMPLES TEST_SAMPLES EPISODES EVAL_EPISODES; do
+for setting in MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE TRAINING_SAMPLES VALIDATION_SAMPLES TEST_SAMPLES EPISODES EVAL_EPISODES ROLLOUT_STEPS PPO_MINIBATCH PPO_PASSES; do
     value=$(eval "printf '%s' \"\${$setting:-}\"")
     if [ -n "$value" ]; then
         is_whole_number "$value" ||

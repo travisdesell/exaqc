@@ -19,7 +19,8 @@
 # ALGORITHM, MAX_POPULATION_SIZE, NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
 # DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
 # TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, DRY_RUN, ARCHIVE_DIR and VENV,
-# and for the environments RL_ALGO, EPISODES and EVAL_EPISODES (the dataset-only
+# and for the environments RL_ALGO, EPISODES, EVAL_EPISODES, ROLLOUT_STEPS,
+# PPO_MINIBATCH and PPO_PASSES (the dataset-only
 # settings are not used there).
 #
 #SBATCH -J exaqc_moo
@@ -112,10 +113,18 @@ MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
 #: per genome (default 100; frozenlake 1000) and evaluation episodes (unset
 #: keeps the parser's; frozenlake 100). LEARNING_RATE, when set, overrides the
 #: environment's own. The cutoff is not passed unless IMPROVEMENT_CUTOFF is set.
+#: PPO's batching (RL_ALGO=ppo): ROLLOUT_STEPS environment steps per rollout
+#: (--rollout_steps; overrides walker2d's and mountaincar_continuous's own),
+#: PPO_MINIBATCH transitions per update (--ppo_minibatch) and PPO_PASSES passes
+#: over each rollout (--ppo_passes, PPO's "epochs"). Each is passed only when
+#: set, so unset keeps the environment's or the parser's value.
 if [ "$IS_RL" = 1 ]; then
     LEARNING_RATE=${LEARNING_RATE:-}
     NUMBER_GENOMES=${NUMBER_GENOMES:-1000}
     RL_ALGO=${RL_ALGO:-reinforce}
+    ROLLOUT_STEPS=${ROLLOUT_STEPS:-}
+    PPO_MINIBATCH=${PPO_MINIBATCH:-}
+    PPO_PASSES=${PPO_PASSES:-}
     if [ "${1:-}" = frozenlake ]; then
         EPISODES=${EPISODES:-1000}
         EVAL_EPISODES=${EVAL_EPISODES:-100}
@@ -191,7 +200,7 @@ OUT_DIR="${ARCHIVE_DIR}/${RUN_NAME}"
 # every rank.
 if [ "$IS_RL" = 1 ]; then
     REQUIRED_SETTINGS="MAX_POPULATION_SIZE NUMBER_GENOMES EPISODES"
-    OPTIONAL_SETTINGS="IMPROVEMENT_CUTOFF EVAL_EPISODES"
+    OPTIONAL_SETTINGS="IMPROVEMENT_CUTOFF EVAL_EPISODES ROLLOUT_STEPS PPO_MINIBATCH PPO_PASSES"
 else
     REQUIRED_SETTINGS="MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE"
     OPTIONAL_SETTINGS=""
@@ -354,6 +363,10 @@ if [ "$IS_RL" = 1 ]; then
             --rollout_steps 1024 --max_steps 1000) ;;
     esac
     [ -z "$EVAL_EPISODES" ] || TASK_ARGUMENTS+=(--eval_episodes "$EVAL_EPISODES")
+    # after the environment's own --rollout_steps, so a set value wins
+    [ -z "$ROLLOUT_STEPS" ] || TASK_ARGUMENTS+=(--rollout_steps "$ROLLOUT_STEPS")
+    [ -z "$PPO_MINIBATCH" ] || TASK_ARGUMENTS+=(--ppo_minibatch "$PPO_MINIBATCH")
+    [ -z "$PPO_PASSES" ] || TASK_ARGUMENTS+=(--ppo_passes "$PPO_PASSES")
     [ -z "$IMPROVEMENT_CUTOFF" ] || TASK_ARGUMENTS+=(--improvement_cutoff "$IMPROVEMENT_CUTOFF")
 else
     TASK_ARGUMENTS=(src.examples.classification_moo
@@ -376,9 +389,6 @@ COMMAND=(
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
     --qubit_topology "$QUBIT_TOPOLOGY"
-    --epochs "$EPOCHS"
-    --improvement_cutoff "$IMPROVEMENT_CUTOFF"
-    --batch_size "$BATCH_SIZE"
     --mutation_strategy uniform 1 5
     --parent_strategy uniform 2 5
     -qim "$QIM"
