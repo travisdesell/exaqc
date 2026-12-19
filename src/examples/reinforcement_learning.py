@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Callable
 
 from loguru import logger
 
@@ -44,6 +45,7 @@ from src.circuits.gate_specifications import GateSpecifications
 from src.evolution.exaqc import EXAQC
 from src.evolution.master_worker import run_evolution
 from src.evolution.population_strategy import PopulationStrategy
+from src.evolution.qubit_topology import qubit_topology_from_args
 from src.objectives.reinforcement_learning_objective import (
     ENV_CHOICES,
     ReinforcementLearningObjective,
@@ -54,6 +56,7 @@ from src.objectives.reinforcement_learning_objective import (
     make_environment,
 )
 from src.utils import restart
+from src.utils.restart import RestartState
 
 from src.trainer.reinforcement_trainer import ReinforcementLearningTrainer
 from src.trainer.ppo_trainer import PPOTrainer
@@ -71,8 +74,18 @@ from src.noise.pennylane_noise_model import (
 # ---------------------------------------------------------------------
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(
+    add_population_strategies: Callable[
+        [argparse.ArgumentParser], None
+    ] = PopulationStrategy.initialize_parser,
+) -> argparse.ArgumentParser:
     """Builds the command-line parser for the reinforcement-learning experiment.
+
+    Args:
+        add_population_strategies: Adds the population-strategy sub-commands to
+            the parser. Defaults to the shared ``steady_state`` / ``islands``
+            sub-commands; ``src.examples.reinforcement_learning_moo`` passes
+            its multi-objective ones instead.
 
     Returns:
         The configured :class:`argparse.ArgumentParser`.
@@ -106,8 +119,9 @@ def build_parser() -> argparse.ArgumentParser:
     GenomeArchive.initialize_parser(parser)
 
     # The choice of population strategy (and each strategy's own flags) is owned
-    # by PopulationStrategy.
-    PopulationStrategy.initialize_parser(parser)
+    # by PopulationStrategy (or, for the multi-objective entry point, by NSGA-II
+    # and NSGA-III).
+    add_population_strategies(parser)
 
     # The backend (--target) and optional gate-set restriction (--use_only) are
     # owned by GateSpecifications.
@@ -173,11 +187,65 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------
 
 
+def default_population(
+    args: argparse.Namespace, restart_state: RestartState | None
+) -> PopulationStrategy:
+    """Builds the shared single-objective population strategy for a run.
+
+    Args:
+        args: Parsed arguments carrying the population sub-command and flags.
+        restart_state: The stopped run being continued, or ``None`` for a new
+            run.
+
+    Returns:
+        The population strategy, restored from ``restart_state`` when given.
+    """
+
+    if restart_state is None:
+        return PopulationStrategy.from_args(args, compare)
+    return restart.restored_strategy(restart_state, args, compare)
+
+
 def main() -> None:
-    """Runs a reinforcement-learning experiment."""
+    """Runs a reinforcement-learning experiment.
+
+    Returns:
+        None. Runs the search to completion.
+    """
 
     parser = build_parser()
-    args = parser.parse_args()
+    run(parser, parser.parse_args())
+
+
+def run(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    build_population: Callable[
+        [argparse.Namespace, RestartState | None], PopulationStrategy
+    ] = default_population,
+    objective_class: type[
+        ReinforcementLearningObjective
+    ] = ReinforcementLearningObjective,
+) -> None:
+    """Runs a reinforcement-learning search from parsed arguments.
+
+    Shared by this entry point and ``src.examples.reinforcement_learning_moo``,
+    which differ only in the population strategy and the objective that scores
+    each genome.
+
+    Args:
+        parser: The parser ``args`` came from, used to report invalid
+            arguments.
+        args: The parsed command-line arguments.
+        build_population: Builds the run's population strategy from the
+            (possibly restarted) arguments and the restart state, if any.
+        objective_class: The objective genomes are trained and scored with; its
+            constructor takes the same arguments as
+            :class:`ReinforcementLearningObjective`.
+
+    Returns:
+        None. Runs the search to completion (see :func:`run_evolution`).
+    """
 
     # Decided before anything is built, and on every rank: a restarted run takes
     # its configuration from the run it continues, so the objective a worker
@@ -198,6 +266,14 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
     logger.info("Noise settings: {}", noise_hyperparameters)
+
+    # Inputs and outputs share the "input" register (see build_exaqc).
+    try:
+        qubit_topology = qubit_topology_from_args(
+            args, n_qubits=max(args.input_qubits, args.output_qubits)
+        )
+    except ValueError as error:
+        parser.error(str(error))
 
     # -----------------------------------------------------------------
     # Environment + trainer + objective
@@ -259,7 +335,7 @@ def main() -> None:
 
     # The objective is built on every rank because worker ranks evaluate genomes
     # with it; only the search machinery in build_exaqc is master/serial-only.
-    objective = ReinforcementLearningObjective(
+    objective = objective_class(
         environment=environment,
         trainer=trainer,
         train_vs_validation_bias=args.train_vs_validation_bias,
@@ -376,11 +452,7 @@ def main() -> None:
         # factories (which every entry point shares); only the task-specific
         # encoder/decoder sizing, hyperparameters and register layout are
         # computed here.
-        population = (
-            PopulationStrategy.from_args(args, compare)
-            if restart_state is None
-            else restart.restored_strategy(restart_state, args, compare)
-        )
+        population = build_population(args, restart_state)
 
         search = EXAQC(
             gate_specifications=GateSpecifications.from_args(args),
@@ -400,6 +472,7 @@ def main() -> None:
             task="reinforcement_learning",
             task_target=args.env,
             restarting=restart_state is not None,
+            qubit_topology=qubit_topology,
         )
 
         if restart_state is not None:

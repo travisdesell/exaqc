@@ -19,6 +19,7 @@ from src.datasets.classification_loaders import CLASSIFICATION_DATASETS
 from src.evolution.exaqc import EXAQC
 from src.evolution.master_worker import run_evolution
 from src.evolution.population_strategy import PopulationStrategy
+from src.evolution.qubit_topology import qubit_topology_from_args
 from src.objectives.classification_objective import (
     ClassificationObjective,
     compare,
@@ -354,6 +355,14 @@ def run(
         parser.error(str(error))
     logger.info("Noise settings: {}", noise_hyperparameters)
 
+    # Inputs and outputs share the "input" register (see build_exaqc).
+    try:
+        qubit_topology = qubit_topology_from_args(
+            args, n_qubits=max(args.input_qubits, args.output_qubits)
+        )
+    except ValueError as error:
+        parser.error(str(error))
+
     try:
         training_loader, validation_loader = load_data(args)
     except ValueError as error:
@@ -482,6 +491,7 @@ def run(
             task="classification",
             task_target=args.dataset,
             restarting=restart_state is not None,
+            qubit_topology=qubit_topology,
         )
 
         if restart_state is not None:

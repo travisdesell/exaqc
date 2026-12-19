@@ -1,6 +1,7 @@
-"""Checks ``scripts/exaqc_moo_job.sh`` and its submit script against the entry point.
+"""Checks ``scripts/exaqc_moo_job.sh`` and its submit script against the entry points.
 
-The job script builds a command line for :mod:`src.examples.classification_moo`;
+The job script builds a command line for :mod:`src.examples.classification_moo`
+(datasets) or :mod:`src.examples.reinforcement_learning_moo` (environments);
 a flag it gets wrong would only surface as a Slurm job that dies on startup,
 hours after submission. These tests build the command with ``DRY_RUN`` and
 parse it with the entry point's own parser.
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from src.examples import reinforcement_learning_moo
 from src.examples.classification_moo import build_parser, parse_objectives
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -28,6 +30,7 @@ _SETTINGS: tuple[str, ...] = (
     "DEVICE_CARD",
     "NOISE_IDLE",
     "NOISE_SCALE",
+    "QUBIT_TOPOLOGY",
     "NOISE_DEPOLARIZE",
     "NOISE_CALIBRATION",
     "NOISE_QUBITS",
@@ -55,6 +58,9 @@ _SETTINGS: tuple[str, ...] = (
     "N_TASKS",
     "TIME_LIMIT",
     "ACCOUNT",
+    "RL_ALGO",
+    "EPISODES",
+    "EVAL_EPISODES",
 )
 
 
@@ -166,6 +172,9 @@ def test_noiseless_baseline_and_settings_reach_the_command() -> None:
     scaled = _parsed(NOISE_SCALE="0.5", NOISE_DEPOLARIZE="1")
     assert (scaled.noise_scale, scaled.noise_depolarize) == (0.5, True)
 
+    assert args.qubit_topology == "fully_connected"
+    assert _parsed(QUBIT_TOPOLOGY="0-1,1-2").qubit_topology == "0-1,1-2"
+
     split = _parsed(TEST_FRACTION="0.1")
     assert (split.test_fraction, split.validation_fraction) == (0.1, 0.1)
     assert split.test_samples is None  # the image test set is never asked for here
@@ -212,12 +221,86 @@ def test_image_jobs_get_a_cnn_sample_caps_and_the_official_test_set(
     assert changed.data_dir == "/datasets"
 
 
+def _parsed_rl(
+    environment: str, input_qubits: str, output_qubits: str, **settings: str
+) -> Any:
+    """Parses the job script's command for an environment with the RL entry point's parser.
+
+    Args:
+        environment: The environment argument.
+        input_qubits: The input-qubits argument.
+        output_qubits: The output-qubits argument.
+        **settings: Setting variables to set.
+
+    Returns:
+        The parsed arguments.
+    """
+
+    result = subprocess.run(
+        ["bash", str(JOB_SCRIPT), environment, input_qubits, output_qubits, "rl_run"],
+        capture_output=True,
+        text=True,
+        env=_environment(**settings),
+        cwd=SCRIPTS.parent,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    words = shlex.split(result.stdout)
+    module = words.index("src.examples.reinforcement_learning_moo")
+    return reinforcement_learning_moo.build_parser().parse_args(words[module + 1 :])
+
+
+def test_environment_jobs_run_the_rl_search_with_the_ppsn_settings() -> None:
+    """An environment runs the multi-objective RL search with its PPSN RL settings."""
+
+    args = _parsed_rl(
+        "cartpole",
+        "4",
+        "2",
+        DEVICE_CARD="calibration_full",
+        NOISE_CALIBRATION="ibm_fez:2026-12-13",
+        NOISE_QUBITS="142,143,144,145",
+        QUBIT_TOPOLOGY="chip",
+        # dataset-only settings the driver exports for every run are ignored
+        TEST_FRACTION="0.1",
+        EPOCHS="5",
+    )
+    assert args.env == "cartpole"
+    assert (args.algo, args.episodes, args.number_genomes) == ("reinforce", 100, 1000)
+    assert (args.input_qubits, args.output_qubits) == (4, 2)
+    assert (args.quantum_input_mode, args.encoding, args.decoding) == (
+        "amplitude",
+        "identity",
+        "clipped",
+    )
+    assert args.binary_crossover_rate == 0.1
+    assert args.noise_device_card == "calibration_full"
+    assert args.noise_qubits == "142,143,144,145"
+    assert args.qubit_topology == "chip"
+    assert args.objectives == ["loss:1", "p_fail:1"]
+    assert args.population_strategy == "nsga2"
+    assert args.out_dir == "/archives/rl_run"
+    defaults = reinforcement_learning_moo.build_parser()
+    assert args.improvement_cutoff == defaults.get_default("improvement_cutoff")
+
+    frozen = _parsed_rl("frozenlake", "4", "4", RL_ALGO="ppo", EVAL_EPISODES="50")
+    assert (frozen.map_name, frozen.is_slippery) == ("4x4", True)
+    assert (frozen.algo, frozen.episodes, frozen.eval_episodes) == ("ppo", 1000, 50)
+
+    walker = _parsed_rl("walker2d", "6", "6", LEARNING_RATE="0.001", EPISODES="10")
+    assert (walker.healthy_reward, walker.rollout_steps) == (0.1, 2048)
+    assert walker.learning_rate == 0.001  # LEARNING_RATE wins over the env's own
+    assert walker.episodes == 10
+
+
 @pytest.mark.parametrize(
     "settings",
     [
         {"ALGORITHM": "nsga4"},
         {"NOISE_IDLE": "yes"},
         {"NOISE_SCALE": "-2"},
+        {"QUBIT_TOPOLOGY": "line; ls"},
+        {"QUBIT_TOPOLOGY": "chip"},
         {"NOISE_DEPOLARIZE": "yes"},
         {"EPOCHS": "-1"},
         {"OBJECTIVES": "loss;rm"},
@@ -225,6 +308,9 @@ def test_image_jobs_get_a_cnn_sample_caps_and_the_official_test_set(
         {"DATASET": "mnist", "TEST_FRACTION": "0.1"},
         {"DATASET": "mnist", "TEST_SAMPLES": "-5"},
         {"DATASET": "mnist", "ENCODER_CONFIG": "configs/missing.json"},
+        {"DATASET": "cartpole", "EPISODES": "many"},
+        {"DATASET": "cartpole", "EVAL_EPISODES": "-1"},
+        {"DATASET": "cartpole", "RL_ALGO": "ppo; ls"},
     ],
 )
 def test_bad_settings_are_rejected(settings: dict[str, str]) -> None:
@@ -298,11 +384,12 @@ def test_submit_names_jobs_and_archives_by_card_and_algorithm() -> None:
             NOISE_QUBITS="0,1,2,3",
             NOISE_SCALE="0.5",
             NOISE_DEPOLARIZE="1",
+            QUBIT_TOPOLOGY="chip",
         ),
         check=True,
     )
     assert (
-        "exaqc_moo_sweep_iris_calibration_ibm_fez_2026-11-06_x0p5_depol_nsga2_1"
+        "exaqc_moo_sweep_iris_calibration_ibm_fez_2026-11-06_x0p5_depol_topo_chip_nsga2_1"
         in swept.stdout
     )
 
@@ -333,3 +420,19 @@ def test_submit_names_jobs_and_archives_by_card_and_algorithm() -> None:
     )
     name = "exaqc_moo_img_fashion_mnist_transmon_detuned_lindblad_markov_nsga2_1"
     assert shlex.split(image.stdout)[-4:] == ["fashion_mnist", "4", "4", name]
+
+    for environment, qubits in [
+        ("cartpole", ["4", "2"]),
+        ("frozenlake", ["4", "4"]),
+        ("mountaincar_continuous", ["2", "2"]),
+        ("walker2d", ["6", "6"]),
+    ]:
+        rl = subprocess.run(
+            ["sh", str(SUBMIT_SCRIPT), "1", "1", "rl", environment],
+            capture_output=True,
+            text=True,
+            env=_environment(DEVICE_CARD="none"),
+            check=True,
+        )
+        name = f"exaqc_moo_rl_{environment}_none_nsga2_1"
+        assert shlex.split(rl.stdout)[-4:] == [environment, *qubits, name]

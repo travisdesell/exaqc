@@ -30,6 +30,12 @@ from src.evolution.mutation import (
 )
 from src.evolution.objective import Objective, evaluate_genome
 from src.evolution.population_strategy import PopulationStrategy
+from src.evolution.qubit_topology import (
+    FULLY_CONNECTED,
+    QUBIT_TOPOLOGY_FORMS,
+    QubitTopology,
+    build_qubit_topology,
+)
 from src.utils.genome_archive import GenomeArchive
 from src.utils.phase_timer import PhaseTimer
 
@@ -73,7 +79,7 @@ class EXAQC:
             None. Mutates ``parser`` by adding ``--mutation_strategy``/``-ms``,
             ``--parent_strategy``/``-ps``, ``--binary_crossover_rate``,
             ``--n_ary_crossover_rate``, ``--exponential_crossover_rate``,
-            ``--number_genomes`` and ``--timing_report_every``. Where the run's
+            ``--qubit_topology``, ``--number_genomes`` and ``--timing_report_every``. Where the run's
             outputs are written
             (``--out_dir``, ``--shared_file_system``) is added by
             :meth:`GenomeArchive.initialize_parser`.
@@ -127,6 +133,18 @@ class EXAQC:
         )
 
         parser.add_argument(
+            "--qubit_topology",
+            type=str,
+            default=FULLY_CONNECTED,
+            help=(
+                "Which circuit qubits are connected, so that mutations only put "
+                f"multi-qubit gates on connected ones: {QUBIT_TOPOLOGY_FORMS}. 'chip' "
+                "uses the connections between the --noise_qubits of the "
+                "--noise_calibration chip."
+            ),
+        )
+
+        parser.add_argument(
             "--number_genomes",
             type=int,
             default=1000,
@@ -166,6 +184,7 @@ class EXAQC:
         task_target: str | None = None,
         archive: GenomeArchive | None = None,
         restarting: bool = False,
+        qubit_topology: QubitTopology | None = None,
     ) -> None:
         """
         Creates an instance of Evolutionary Exploration of Augmenting Quantum Circuits given a
@@ -226,11 +245,17 @@ class EXAQC:
                 holds (see :mod:`src.utils.restart`). A restart leaves what
                 that run recorded about itself -- its command line, start time
                 and configuration -- as it is, and records itself separately.
+            qubit_topology: which circuit qubits are connected, limiting where
+                mutations put multi-qubit gates. None connects every pair.
 
         Returns:
             None. Sets the search's configuration and state, including
             ``insert_timer``, which accumulates how long each part of
             :meth:`insert_genome` takes.
+
+        Raises:
+            ValueError: If ``qubit_topology`` does not fit the search's qubits
+                (see :meth:`QubitTopology.validate_circuit`).
         """
 
         self.gate_specifications = gate_specifications
@@ -324,6 +349,20 @@ class EXAQC:
             output_qubits=self.output_qubits.copy(),
         )
 
+        n_qubits = len(self.initial_genome.qubits)
+        if qubit_topology is None:
+            qubit_topology = build_qubit_topology(FULLY_CONNECTED, n_qubits)
+        qubit_topology.validate_circuit(
+            n_qubits,
+            self.initial_genome.input_indexes,
+            self.initial_genome.output_indexes,
+        )
+        self.qubit_topology = qubit_topology
+        logger.info(
+            f"qubit topology: {qubit_topology.name}, connected pairs: "
+            f"{list(qubit_topology.pairs)}"
+        )
+
         # if self.hyperparameters.get("use_input_u3_layer", False):
         #     self.initial_genome.add_input_u3_layer()
 
@@ -352,6 +391,11 @@ class EXAQC:
                     },
                     "mutation_strategy": list(self.mutation_strategy),
                     "parent_strategy": list(self.parent_strategy),
+                },
+                # which qubits mutations could join with a multi-qubit gate
+                qubit_topology={
+                    "name": self.qubit_topology.name,
+                    "pairs": [list(pair) for pair in self.qubit_topology.pairs],
                 },
                 # whatever the population strategy records about itself, such as
                 # how an island search's islands are connected
@@ -595,6 +639,12 @@ class EXAQC:
 
         logger.info(f"starting mutation process, n_mutations: {n_mutations}")
 
+        # with every pair connected there is nothing to restrict, so the operators
+        # draw qubits exactly as they do without a topology
+        topology = (
+            None if self.qubit_topology.is_fully_connected else self.qubit_topology
+        )
+
         child = parent.copy(genome_number=None)
         child.metadata = metadata
         child.metadata["parent_genomes"] = [parent.genome_number]
@@ -615,7 +665,7 @@ class EXAQC:
             match mutation:
                 case "add_gate":
                     modified = add_gate_with_selection(
-                        allowed_gate_specifications, child
+                        allowed_gate_specifications, child, topology=topology
                     )
                     # gate_specification = random.choice(allowed_gate_specifications)
                     # logger.info(f"\tattempting {mutation} with {gate_specification}")
@@ -636,7 +686,7 @@ class EXAQC:
                     modified = reorder_gate(child)
 
                 case "qubit_swap":
-                    modified = qubit_swap(child)
+                    modified = qubit_swap(child, topology=topology)
 
                 case "mutate_some_weights":
                     modified = mutate_some_weights(child)

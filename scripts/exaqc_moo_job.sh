@@ -1,10 +1,12 @@
 #!/bin/bash -l
 #
-# Runs a single multi-objective (NSGA-II / NSGA-III) EXAQC classification search
-# as a Slurm job, by default under Dr. Vogt's device-card noise (noise-aware
-# evolution).
+# Runs a single multi-objective (NSGA-II / NSGA-III) EXAQC search as a Slurm
+# job, by default under Dr. Vogt's device-card noise (noise-aware evolution):
+# classification on a dataset (src.examples.classification_moo), or
+# reinforcement learning on an environment (cartpole, frozenlake,
+# mountaincar_continuous or walker2d; src.examples.reinforcement_learning_moo).
 #
-#   sbatch scripts/exaqc_moo_job.sh <dataset> <input_qubits> <output_qubits> <run_name>
+#   sbatch scripts/exaqc_moo_job.sh <dataset_or_env> <input_qubits> <output_qubits> <run_name>
 #
 # <run_name> names both the Slurm job and its archive directory, and is built by
 # the submitting script so the two cannot disagree. This is normally submitted
@@ -13,10 +15,12 @@
 #
 # Optional environment variables, normally set on the submitting command line
 # (described where they are read below): DEVICE_CARD, NOISE_IDLE, NOISE_SCALE,
-# NOISE_DEPOLARIZE, NOISE_CALIBRATION, NOISE_QUBITS, OBJECTIVES, ALGORITHM, MAX_POPULATION_SIZE,
-# NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
+# NOISE_DEPOLARIZE, NOISE_CALIBRATION, NOISE_QUBITS, QUBIT_TOPOLOGY, OBJECTIVES,
+# ALGORITHM, MAX_POPULATION_SIZE, NUMBER_GENOMES, EPOCHS, IMPROVEMENT_CUTOFF, BATCH_SIZE, QIM, QOM, ENCODING,
 # DECODING, LEARNING_RATE, ENCODER_CONFIG, DATA_DIR, TRAINING_SAMPLES, VALIDATION_SAMPLES,
-# TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, DRY_RUN, ARCHIVE_DIR and VENV.
+# TEST_FRACTION, VALIDATION_FRACTION, TEST_SAMPLES, DRY_RUN, ARCHIVE_DIR and VENV,
+# and for the environments RL_ALGO, EPISODES and EVAL_EPISODES (the dataset-only
+# settings are not used there).
 #
 #SBATCH -J exaqc_moo
 #SBATCH -t 3-00:00:00
@@ -30,10 +34,14 @@
 set -eu
 
 # The image datasets (mnist, fashion_mnist, cifar10) take a CNN encoder and
-# image-sized defaults below; the UCI ones keep the 2026 PPSN settings.
+# image-sized defaults below; the UCI ones keep the 2026 PPSN settings. The
+# reinforcement-learning environments take the 2026 PPSN RL settings
+# (scripts/run_ppsn2026_rl.sh).
+IS_IMAGE=0
+IS_RL=0
 case "${1:-}" in
     mnist | fashion_mnist | cifar10) IS_IMAGE=1 ;;
-    *) IS_IMAGE=0 ;;
+    cartpole | frozenlake | mountaincar_continuous | walker2d) IS_RL=1 ;;
 esac
 
 #: Where each run's genome archive is written.
@@ -66,6 +74,12 @@ NOISE_DEPOLARIZE=${NOISE_DEPOLARIZE:-0}
 NOISE_CALIBRATION=${NOISE_CALIBRATION:-}
 NOISE_QUBITS=${NOISE_QUBITS:-}
 
+#: Which qubits mutations may join with a multi-qubit gate (--qubit_topology):
+#: fully_connected, line, ring, grid:<rows>x<columns>, a list of connected wires
+#: such as 0-1,1-2, or chip for the connections between NOISE_QUBITS (which
+#: needs a device card, since only those runs pass the calibration on).
+QUBIT_TOPOLOGY=${QUBIT_TOPOLOGY:-fully_connected}
+
 #: The objectives, as space-separated NAME:SIGN (1 minimizes, -1 maximizes).
 #: Defaults to the noisy loss against the card's predicted failure chance, or
 #: to loss against enabled gates for a noiseless run.
@@ -93,7 +107,23 @@ MAX_POPULATION_SIZE=${MAX_POPULATION_SIZE:-30}
 #: Adam learning rate (--learning_rate). Image datasets: 0.001, since at the
 #: parser's 0.005 the CNN encoder's tanh output saturates within an epoch and
 #: stops learning; empty keeps the parser default (the UCI default).
-if [ "$IS_IMAGE" = 1 ]; then
+#: Environments: genomes the run evaluates (default 1000, as in the 2026 PPSN
+#: RL runs), the RL algorithm (--algo, default reinforce), training episodes
+#: per genome (default 100; frozenlake 1000) and evaluation episodes (unset
+#: keeps the parser's; frozenlake 100). LEARNING_RATE, when set, overrides the
+#: environment's own. The cutoff is not passed unless IMPROVEMENT_CUTOFF is set.
+if [ "$IS_RL" = 1 ]; then
+    LEARNING_RATE=${LEARNING_RATE:-}
+    NUMBER_GENOMES=${NUMBER_GENOMES:-1000}
+    RL_ALGO=${RL_ALGO:-reinforce}
+    if [ "${1:-}" = frozenlake ]; then
+        EPISODES=${EPISODES:-1000}
+        EVAL_EPISODES=${EVAL_EPISODES:-100}
+    else
+        EPISODES=${EPISODES:-100}
+        EVAL_EPISODES=${EVAL_EPISODES:-}
+    fi
+elif [ "$IS_IMAGE" = 1 ]; then
     LEARNING_RATE=${LEARNING_RATE-0.001}
     NUMBER_GENOMES=${NUMBER_GENOMES:-500}
     EPOCHS=${EPOCHS:-20}
@@ -110,13 +140,20 @@ else
     TRAINING_SAMPLES=${TRAINING_SAMPLES:-}
     VALIDATION_SAMPLES=${VALIDATION_SAMPLES:-}
 fi
-IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-3}
-
 #: How inputs enter (-qim) and outputs leave (-qom) the circuit, and the
-#: classical decoder after it.
-QIM=${QIM:-ry}
+#: classical encoder before and decoder after it. Environments default to the
+#: 2026 PPSN RL settings (amplitude, probs, identity, clipped).
+if [ "$IS_RL" = 1 ]; then
+    IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-}
+    QIM=${QIM:-amplitude}
+    ENCODING=${ENCODING:-identity}
+    DECODING=${DECODING:-clipped}
+else
+    IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-3}
+    QIM=${QIM:-ry}
+    DECODING=${DECODING:-linear}
+fi
 QOM=${QOM:-probs}
-DECODING=${DECODING:-linear}
 
 #: The CNN encoder's layout, passed to --encoder_config when ENCODING is cnn.
 ENCODER_CONFIG=${ENCODER_CONFIG:-configs/mnist_cnn_1.json}
@@ -135,7 +172,7 @@ VALIDATION_FRACTION=${VALIDATION_FRACTION:-0.1}
 TEST_SAMPLES=${TEST_SAMPLES-0}
 
 if [ $# -ne 4 ]; then
-    echo "usage: $0 <dataset> <input_qubits> <output_qubits> <run_name>" >&2
+    echo "usage: $0 <dataset_or_env> <input_qubits> <output_qubits> <run_name>" >&2
     exit 2
 fi
 
@@ -152,7 +189,14 @@ OUT_DIR="${ARCHIVE_DIR}/${RUN_NAME}"
 # Checked again here (the submitting script checks them too) so a job submitted
 # directly with sbatch fails with a message rather than an argparse error from
 # every rank.
-for setting in MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE; do
+if [ "$IS_RL" = 1 ]; then
+    REQUIRED_SETTINGS="MAX_POPULATION_SIZE NUMBER_GENOMES EPISODES"
+    OPTIONAL_SETTINGS="IMPROVEMENT_CUTOFF EVAL_EPISODES"
+else
+    REQUIRED_SETTINGS="MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATCH_SIZE"
+    OPTIONAL_SETTINGS=""
+fi
+for setting in $REQUIRED_SETTINGS; do
     value=$(eval "printf '%s' \"\$$setting\"")
     case "$value" in
         '' | *[!0-9]*)
@@ -161,6 +205,23 @@ for setting in MAX_POPULATION_SIZE NUMBER_GENOMES EPOCHS IMPROVEMENT_CUTOFF BATC
             ;;
     esac
 done
+for setting in $OPTIONAL_SETTINGS; do
+    value=$(eval "printf '%s' \"\$$setting\"")
+    case "$value" in
+        *[!0-9]*)
+            echo "error: $setting must be a non-negative integer or empty, but found: $value" >&2
+            exit 2
+            ;;
+    esac
+done
+if [ "$IS_RL" = 1 ]; then
+    case "$RL_ALGO" in
+        '' | *[!a-z_]*)
+            echo "error: RL_ALGO must be an algorithm name, but found: $RL_ALGO" >&2
+            exit 2
+            ;;
+    esac
+fi
 
 case "$ALGORITHM" in
     nsga2 | nsga3) ;;
@@ -195,6 +256,19 @@ case "$NOISE_SCALE" in
         ;;
 esac
 
+case "$QUBIT_TOPOLOGY" in
+    chip)
+        if [ "$DEVICE_CARD" = "none" ] || [ -z "$NOISE_CALIBRATION" ] || [ -z "$NOISE_QUBITS" ]; then
+            echo "error: QUBIT_TOPOLOGY=chip needs a device card, NOISE_CALIBRATION and NOISE_QUBITS; without noise use line or a list of pairs" >&2
+            exit 2
+        fi
+        ;;
+    *[!A-Za-z0-9_:,-]*)
+        echo "error: QUBIT_TOPOLOGY is not a topology: $QUBIT_TOPOLOGY" >&2
+        exit 2
+        ;;
+esac
+
 # Objective specifications are names, digits, colons and minus signs; checking
 # the characters first also means the split below cannot glob.
 case "$OBJECTIVES" in
@@ -214,9 +288,12 @@ if [ "$DEVICE_CARD" != "none" ]; then
 fi
 
 SAMPLE_ARGUMENTS=()
-[ -z "$TRAINING_SAMPLES" ] || SAMPLE_ARGUMENTS+=(--training_samples "$TRAINING_SAMPLES")
-[ -z "$VALIDATION_SAMPLES" ] || SAMPLE_ARGUMENTS+=(--validation_samples "$VALIDATION_SAMPLES")
-if [ -n "$TEST_FRACTION" ]; then
+# the environments have no dataset, so none of the dataset settings apply
+if [ "$IS_RL" = 0 ]; then
+    [ -z "$TRAINING_SAMPLES" ] || SAMPLE_ARGUMENTS+=(--training_samples "$TRAINING_SAMPLES")
+    [ -z "$VALIDATION_SAMPLES" ] || SAMPLE_ARGUMENTS+=(--validation_samples "$VALIDATION_SAMPLES")
+fi
+if [ "$IS_RL" = 0 ] && [ -n "$TEST_FRACTION" ]; then
     case "$TEST_FRACTION$VALIDATION_FRACTION" in
         *[!0-9.]* | *..*)
             echo "error: TEST_FRACTION and VALIDATION_FRACTION must be decimal fractions, but found: $TEST_FRACTION / $VALIDATION_FRACTION" >&2
@@ -253,7 +330,7 @@ if [ "$IS_IMAGE" = 1 ]; then
     DATA_ARGUMENTS+=(--data_dir "$DATA_DIR" --no-download_dataset)
     [ -z "$TEST_SAMPLES" ] || DATA_ARGUMENTS+=(--test_samples "$TEST_SAMPLES")
 fi
-if [ "$ENCODING" = cnn ]; then
+if [ "$IS_RL" = 0 ] && [ "$ENCODING" = cnn ]; then
     [ -f "$ENCODER_CONFIG" ] || {
         echo "error: ENCODER_CONFIG is not a file: $ENCODER_CONFIG" >&2
         exit 2
@@ -261,24 +338,46 @@ if [ "$ENCODING" = cnn ]; then
     DATA_ARGUMENTS+=(--encoder_config "$ENCODER_CONFIG")
 fi
 
+# What the task is trained on: the dataset and its training loop, or the
+# environment, the RL algorithm and the 2026 PPSN RL settings for it
+# (scripts/run_ppsn2026_rl.sh), including its crossover rates.
+if [ "$IS_RL" = 1 ]; then
+    TASK_ARGUMENTS=(src.examples.reinforcement_learning_moo
+        --env "$DATASET" --algo "$RL_ALGO" --episodes "$EPISODES"
+        --binary_crossover_rate 0.1 --n_ary_crossover_rate 0.1
+        --exponential_crossover_rate 0.1)
+    case "$DATASET" in
+        frozenlake) TASK_ARGUMENTS+=(--map_name 4x4 --is_slippery) ;;
+        walker2d) TASK_ARGUMENTS+=(--learning_rate 3e-4 --rollout_steps 2048
+            --max_steps 1000 --healthy_reward 0.1) ;;
+        mountaincar_continuous) TASK_ARGUMENTS+=(--learning_rate 3e-4
+            --rollout_steps 1024 --max_steps 1000) ;;
+    esac
+    [ -z "$EVAL_EPISODES" ] || TASK_ARGUMENTS+=(--eval_episodes "$EVAL_EPISODES")
+    [ -z "$IMPROVEMENT_CUTOFF" ] || TASK_ARGUMENTS+=(--improvement_cutoff "$IMPROVEMENT_CUTOFF")
+else
+    TASK_ARGUMENTS=(src.examples.classification_moo
+        --dataset "$DATASET" --epochs "$EPOCHS"
+        --improvement_cutoff "$IMPROVEMENT_CUTOFF" --batch_size "$BATCH_SIZE")
+fi
+
 # --objectives, -ms and -ps take any number of values, so another flag always
-# follows each of them, and the population sub-command comes last.
+# follows each of them, and the population sub-command comes last. A
+# LEARNING_RATE (in DATA_ARGUMENTS) comes after the environment's own, so it
+# wins.
 #
 # Running under `-m mpi4py` makes an uncaught exception on any rank abort the
 # whole job. Otherwise a crashed master leaves every worker waiting on it and
 # the job sits idle until its time limit.
 COMMAND=(
-    python3.12 -m mpi4py -m src.examples.classification_moo
+    python3.12 -m mpi4py -m "${TASK_ARGUMENTS[@]}"
     --logging_level INFO
-    --dataset "$DATASET"
     --input_qubits "$INPUT_QUBITS"
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
-    --epochs "$EPOCHS"
-    --improvement_cutoff "$IMPROVEMENT_CUTOFF"
-    --batch_size "$BATCH_SIZE"
     --mutation_strategy uniform 1 3
     --parent_strategy uniform 5 5
+    --qubit_topology "$QUBIT_TOPOLOGY"
     -qim "$QIM"
     -qom "$QOM"
     --encoding "$ENCODING"

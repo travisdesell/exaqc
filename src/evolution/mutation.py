@@ -1,12 +1,67 @@
+from __future__ import annotations
+
 import numpy as np
 
 import math
 import random
 
+from itertools import combinations, permutations
+
 from loguru import logger
 
 from src.circuits.circuit import CircuitGenome
 from src.circuits.gate_specifications import GateSpecification
+from src.evolution.qubit_topology import QubitTopology
+
+
+def _connected_placements(
+    gate_specification: GateSpecification,
+    topology: QubitTopology,
+    input_indexes: list[int],
+    output_indexes: list[int],
+) -> list[tuple[int, ...]]:
+    """Lists where a multi-qubit gate can go on connected qubits and be effective.
+
+    Applies the same rules :func:`add_gate` uses when every qubit is connected:
+    a gate whose qubits are all both inputs and outputs needs one qubit the
+    circuit's inputs reach and a different one that affects its outputs; for any
+    other gate, every control must be reached by the inputs and the first target
+    must affect the outputs.
+
+    Args:
+        gate_specification: The gate to place.
+        topology: Which qubits are connected.
+        input_indexes: The qubits the circuit's inputs reach at the gate's depth.
+        output_indexes: The qubits that affect its outputs from that depth.
+
+    Returns:
+        Each allowed choice, as one qubit index per gate argument.
+    """
+
+    inputs, outputs = set(input_indexes), set(output_indexes)
+    n_qubits = len(gate_specification.qubits)
+    targets = gate_specification.output_qubit_indexes
+    symmetric = gate_specification.input_qubit_indexes == targets
+
+    placements = []
+    for group in combinations(sorted(inputs | outputs), n_qubits):
+        if not topology.connects(group):
+            continue
+        if symmetric:
+            if any(a in inputs and b in outputs for a, b in permutations(group, 2)):
+                placements.extend(permutations(group))
+        else:
+            placements.extend(
+                placement
+                for placement in permutations(group)
+                if placement[targets[0]] in outputs
+                and all(
+                    index in inputs
+                    for i, index in enumerate(placement)
+                    if i not in targets
+                )
+            )
+    return placements
 
 
 def disable_gate(circuit: CircuitGenome) -> bool:
@@ -59,7 +114,11 @@ def enable_gate(circuit: CircuitGenome) -> bool:
     return True
 
 
-def qubit_swap(circuit: CircuitGenome, favor_enabled: bool = False) -> bool:
+def qubit_swap(
+    circuit: CircuitGenome,
+    favor_enabled: bool = False,
+    topology: QubitTopology | None = None,
+) -> bool:
     """
     Selects a random gate and randomly replaces one qubit in the
     gate with a different qubit, not already in use by the gate. The
@@ -72,12 +131,16 @@ def qubit_swap(circuit: CircuitGenome, favor_enabled: bool = False) -> bool:
         circuit: is the CircuitGenome to mutate
         favor_enabled: makes this mutation favored enabled gates
             when selecting a gate to apply on
+        topology: which qubits are connected. When given, a qubit is only
+            replaced by one that leaves the gate on connected qubits.
+            None connects every pair.
 
     Returns:
         True if the circuit was modified, False otherwise, e.g., the
         genome had no gates using more than one qubit, or the genome
         had no gates using more than one qubit where there were spare
-        qubits to swap to.
+        qubits to swap to, or no swap of the selected gate keeps it on
+        connected qubits.
     """
     logger.debug("qubit swap mutation")
 
@@ -120,6 +183,22 @@ def qubit_swap(circuit: CircuitGenome, favor_enabled: bool = False) -> bool:
     else:
         random_gate = random.choice(circuit.gates)
 
+    # with a topology, work out which replacements keep the gate on connected
+    # qubits before changing anything, so a gate with none is left as it was
+    connected_swaps = []
+    if topology is not None:
+        gate_indexes = [circuit.qubits.index(qubit) for qubit in random_gate.qubits]
+        for position in range(len(gate_indexes)):
+            kept = gate_indexes[:position] + gate_indexes[position + 1 :]
+            connected_swaps.extend(
+                (random_gate.qubits[position], circuit.qubits[index])
+                for index in range(len(circuit.qubits))
+                if index not in gate_indexes and topology.connects([*kept, index])
+            )
+        if len(connected_swaps) == 0:
+            logger.debug("no swap keeps this gate on connected qubits")
+            return False
+
     random_gate.enabled = False
 
     # create a copy of the randomly selected gate, enable it
@@ -129,22 +208,28 @@ def qubit_swap(circuit: CircuitGenome, favor_enabled: bool = False) -> bool:
 
     logger.debug(f"selected gate {new_gate.method_name} with qubits: {new_gate.qubits}")
 
-    # select a random qubit from the gate for replacement
-    replace_qubit = random.choice(new_gate.qubits)
+    if topology is not None:
+        replace_qubit, new_qubit = random.choice(connected_swaps)
+    else:
+        # select a random qubit from the gate for replacement
+        replace_qubit = random.choice(new_gate.qubits)
 
-    # select a random qubit from the circuit that was not
-    # in use by the gate.
-    selection_qubits = circuit.qubits.copy()
-    for qubit in new_gate.qubits:
-        selection_qubits.remove(qubit)
+        # select a random qubit from the circuit that was not
+        # in use by the gate.
+        selection_qubits = circuit.qubits.copy()
+        for qubit in new_gate.qubits:
+            selection_qubits.remove(qubit)
 
-    if len(selection_qubits) == 0:
-        # There are no possible qubits to swap in this gate, so we can't
-        # perform this mutation.
-        logger.debug("there is no qubit available to swap one of this gate's qubits to")
-        return False
+        if len(selection_qubits) == 0:
+            # There are no possible qubits to swap in this gate, so we can't
+            # perform this mutation.
+            logger.debug(
+                "there is no qubit available to swap one of this gate's qubits to"
+            )
+            return False
 
-    new_qubit = random.choice(selection_qubits)
+        new_qubit = random.choice(selection_qubits)
+
     logger.debug(f"replacing qubit {replace_qubit} with {new_qubit}")
     logger.debug(f"gate qubits before replace {new_gate.qubits}")
 
@@ -236,7 +321,8 @@ def reorder_gate(circuit: CircuitGenome, favor_enabled: bool = False) -> bool:
 def add_gate(
     gate_specification: GateSpecification,
     circuit: CircuitGenome,
-    depth: float = None,
+    depth: float | None = None,
+    topology: QubitTopology | None = None,
 ) -> bool:
     """
     Adds a gate with the given method name to the given circuit genome
@@ -250,10 +336,13 @@ def add_gate(
         circuit: is the CircuitGenome to mutate
         depth: is used by the add_gate_with_selection method, as that will
             need to predetermine the depth for gate addition.
+        topology: which qubits are connected. When given, a multi-qubit gate
+            is only placed on connected qubits. None connects every pair.
 
     Returns:
         False if the gate method requires more qubits than are in the
-        circuit, otherwise it should always return true
+        circuit, or no choice of (connected) qubits would make the gate
+        effective at this depth; True once the gate is added.
     """
 
     # make sure there are enough qubits in the quantum circuit to
@@ -292,6 +381,21 @@ def add_gate(
 
         # select one of these qubits for the gate parameter
         gate_qubits[0] = circuit.qubits[random.choice(list(possible_indexes))]
+
+    elif topology is not None:
+        placements = _connected_placements(
+            gate_specification,
+            topology,
+            possible_input_indexes,
+            possible_output_indexes,
+        )
+        if len(placements) == 0:
+            logger.debug(
+                "no connected qubits carry an input to an output at this depth, so "
+                "this gate cannot be added here"
+            )
+            return False
+        gate_qubits = [circuit.qubits[index] for index in random.choice(placements)]
 
     elif (
         gate_specification.input_qubit_indexes
@@ -439,6 +543,7 @@ def add_gate(
 def add_gate_with_selection(
     gate_specifications: list[GateSpecification],
     circuit: CircuitGenome,
+    topology: QubitTopology | None = None,
 ) -> bool:
     """
     Adds a gate that will be effective in the quantum circuit.  This will first
@@ -454,10 +559,10 @@ def add_gate_with_selection(
         gate_specifications: are all the possible gate specifications for the
             gate types which could potentially be added to the circuit.
         circuit: is the CircuitGenome to mutate
+        topology: which qubits are connected; passed to :func:`add_gate`.
 
     Returns:
-        False if the gate method requires more qubits than are in the
-        circuit, otherwise it should always return true
+        Whether :func:`add_gate` could place the randomly selected gate.
     """
 
     depth = random.uniform(0.0, 1.0)
@@ -477,7 +582,7 @@ def add_gate_with_selection(
         gate_specification = random.choice(gate_specifications)
 
         logger.debug(f"\tattempting with selected {gate_specification}")
-        return add_gate(gate_specification, circuit)
+        return add_gate(gate_specification, circuit, topology=topology)
 
     else:
         logger.debug(
@@ -492,7 +597,7 @@ def add_gate_with_selection(
         gate_specification = random.choice(possible_gate_specifications)
 
         logger.debug(f"\tattempting with selected {gate_specification}")
-        return add_gate(gate_specification, circuit)
+        return add_gate(gate_specification, circuit, topology=topology)
 
 
 def mutate_some_weights(

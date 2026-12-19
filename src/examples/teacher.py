@@ -49,6 +49,7 @@ from src.datasets.teacher_loaders import (
 from src.evolution.exaqc import EXAQC
 from src.evolution.master_worker import run_evolution
 from src.evolution.population_strategy import PopulationStrategy
+from src.evolution.qubit_topology import qubit_topology_from_args
 from src.objectives.teacher_objective import TeacherObjective, compare
 from src.utils import restart
 
@@ -233,6 +234,17 @@ def main() -> None:
 
     input_wires, output_wires = teacher_wires(args.input_qubits, args.output_qubits)
 
+    # A teacher circuit's output wires follow its input wires, with none shared.
+    try:
+        qubit_topology = qubit_topology_from_args(
+            args, n_qubits=len(input_wires) + len(output_wires)
+        )
+        qubit_topology.validate_circuit(
+            qubit_topology.n_qubits, input_wires, output_wires
+        )
+    except ValueError as error:
+        parser.error(str(error))
+
     # A teacher that cannot be built from these wires reports why.
     try:
         training_loader, validation_loader = get_teacher_dataloaders(
@@ -326,6 +338,7 @@ def main() -> None:
             task="teacher",
             task_target=args.teacher,
             restarting=restart_state is not None,
+            qubit_topology=qubit_topology,
         )
 
         if restart_state is not None:

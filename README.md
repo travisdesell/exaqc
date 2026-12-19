@@ -56,6 +56,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [classification_moo](#classification_moo)
   - [teacher](#teacher)
   - [reinforcement_learning](#reinforcement_learning)
+  - [reinforcement_learning_moo](#reinforcement_learning_moo)
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
   - [visualize_rl](#visualize_rl)
@@ -206,6 +207,29 @@ reordering a gate, swapping which qubits a gate acts on, enabling or disabling a
 gate, cloning, and perturbing some or all gate weights. Only gates that have
 been validated for the chosen backend are ever added.  Rates at which these operations are selected can currently be specified by modifying EXAQC's mutate method.
 
+**Qubit topology.** By default a multi-qubit gate can go on any qubits. A real
+chip only connects some of them, and a gate between unconnected qubits has to be
+routed with SWAPs. `--qubit_topology` gives the search the connections, and the
+two operators that choose qubits (adding a gate and swapping a gate's qubit) then
+only put multi-qubit gates on connected ones; crossover copies whole gates from
+parents, so children keep to it too. Wires are numbered from 0, in the order
+`--noise_qubits` lists the chip's qubits:
+
+| Value | Connected wires |
+|---|---|
+| `fully_connected` | Every pair (the default) |
+| `line` | 0–1, 1–2, 2–3, ... |
+| `ring` | A line whose last wire also connects to wire 0 |
+| `grid:<rows>x<columns>` | Neighbours in a grid filled row by row, e.g. `grid:2x3` for 6 wires |
+| `chip` | The connections between the chosen `--noise_qubits` in the `--noise_calibration` file (needs both) |
+| `0-1,1-2,1-3` | Exactly the listed pairs |
+
+A two-qubit gate needs a directly connected pair. A gate on three or more qubits
+needs a connected group (such as 0, 1 and 2 of a line), so compiling it for a chip
+can still take SWAPs; leave those gates out with `--use_only` to avoid that. Every
+qubit must be reachable from the others. This is separate from how an island
+search's [islands](#islands) are connected.
+
 A child is rejected and regenerated if its inputs cannot reach its outputs
 through enabled gates, so every evaluated circuit is functionally connected.
 
@@ -226,6 +250,7 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 | `--binary_crossover_rate` | `0.0` | Fraction of children made by two-parent crossover |
 | `--n_ary_crossover_rate` | `0.2` | Fraction of children made by multi-parent crossover |
 | `--exponential_crossover_rate` | `0.1` | Fraction of children made by depth-spliced crossover |
+| `--qubit_topology` | `fully_connected` | Which qubits mutations may join with a multi-qubit gate: `fully_connected`, `line`, `ring`, `grid:<rows>x<columns>`, `chip` or a list of pairs (see [How the search works](#how-the-search-works)) |
 | `--number_genomes` | `1000` | Total genomes to evaluate before stopping |
 | `--timing_report_every` | `1000` | Insertions between the MPI master's timing reports; `0` keeps only the final report |
 
@@ -1032,13 +1057,17 @@ submits one Slurm job per run of [`scripts/exaqc_moo_job.sh`](./scripts/exaqc_mo
 (written for RIT's tigris partition: one 144-rank node, `spack load openmpi`,
 `python3.12`), each a noise-aware search on a UCI dataset with the 2026 PPSN
 qubit counts (`breast_cancer` 8/1, `iris` 4/2, `seeds` 6/2, `wine` 4/2), or on
-`mnist` / `fashion_mnist` / `cifar10` with 4/4 qubits behind a CNN encoder. The image runs
+`mnist` / `fashion_mnist` / `cifar10` with 4/4 qubits behind a CNN encoder, or
+a [`reinforcement_learning_moo`](#reinforcement_learning_moo) search on
+`cartpole` (4/2), `frozenlake` (4/4), `mountaincar_continuous` (2/2) or
+`walker2d` (6/6) with the 2026 PPSN RL settings (marked *RL* below; the dataset
+settings do not apply there). The image runs
 change several defaults (marked *images* below), score every genome on the
 official test split, and never download (every rank would race to), so fetch
 the dataset into `DATA_DIR` once on the login node first, e.g.
 `python3 -c "import torchvision; torchvision.datasets.FashionMNIST('data', download=True)"`. Each
 run's job, logs and archive share one name,
-`exaqc_moo_<tag>_<dataset>_<card>_<algorithm>_<run>`, and a resubmitted run
+`exaqc_moo_<tag>_<dataset_or_env>_<card>_<algorithm>_<run>`, and a resubmitted run
 continues its archive:
 
 ```
@@ -1046,6 +1075,7 @@ sh scripts/submit_exaqc_moo_jobs.sh 1 5 card breast_cancer
 DEVICE_CARD=none sh scripts/submit_exaqc_moo_jobs.sh 1 5 baseline breast_cancer
 ALGORITHM=nsga3 OBJECTIVES="loss:1 p_fail:1 total_time_ns:1" sh scripts/submit_exaqc_moo_jobs.sh 1 3 three_obj wine
 sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
+sh scripts/submit_exaqc_moo_jobs.sh 1 5 card cartpole
 ```
 
 | Variable | Default | Description |
@@ -1057,12 +1087,15 @@ sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
 | `NOISE_SCALE` | `1` | `--noise_scale`; any other value adds `_x<scale>` to the run name (`0.5` gives `_x0p5`) |
 | `NOISE_DEPOLARIZE` | `0` | `--noise_depolarize` (`1`) or `--no-noise_depolarize` (`0`); `1` adds `_depol` to the run name |
 | `NOISE_CALIBRATION` / `NOISE_QUBITS` | unset | Chip wiring for the card (`--noise_calibration` / `--noise_qubits`) |
-| `INPUT_QUBITS` / `OUTPUT_QUBITS` | the dataset's PPSN values (*images*: `4` / `4`) | `--input_qubits` / `--output_qubits` |
-| `QIM` / `QOM` / `ENCODING` / `DECODING` | `ry` / `probs` / `linear` (*images*: `cnn`) / `linear` | `-qim` / `-qom` / `--encoding` / `--decoding` |
+| `QUBIT_TOPOLOGY` | `fully_connected` | `--qubit_topology`; any other value adds `_topo_<topology>` to the run name. `chip` needs a card, `NOISE_CALIBRATION` and `NOISE_QUBITS` |
+| `INPUT_QUBITS` / `OUTPUT_QUBITS` | the dataset's or environment's PPSN values (*images*: `4` / `4`) | `--input_qubits` / `--output_qubits` |
+| `QIM` / `QOM` / `ENCODING` / `DECODING` | `ry` / `probs` / `linear` (*images*: `cnn`) / `linear` (*RL*: `amplitude` / `probs` / `identity` / `clipped`) | `-qim` / `-qom` / `--encoding` / `--decoding` |
 | `ENCODER_CONFIG` | `configs/mnist_cnn_1.json` | `--encoder_config`, passed when `ENCODING` is `cnn` |
-| `LEARNING_RATE` | unset, the parser's `0.005` (*images*: `0.001`) | `--learning_rate`; empty keeps the parser default |
-| `MAX_POPULATION_SIZE` / `NUMBER_GENOMES` | `30` / `2000` (*images*: `500`) | `--max_population_size` / `--number_genomes` |
-| `EPOCHS` / `IMPROVEMENT_CUTOFF` / `BATCH_SIZE` | `30` / `3` / `3` (*images*: `20` / `3` / `32`) | Trainer settings |
+| `LEARNING_RATE` | unset, the parser's `0.005` (*images*: `0.001`; *RL*: the environment's PPSN value) | `--learning_rate`; empty keeps the default, and under *RL* a value overrides the environment's |
+| `MAX_POPULATION_SIZE` / `NUMBER_GENOMES` | `30` / `2000` (*images*: `500`; *RL*: `1000`) | `--max_population_size` / `--number_genomes` |
+| `EPOCHS` / `IMPROVEMENT_CUTOFF` / `BATCH_SIZE` | `30` / `3` / `3` (*images*: `20` / `3` / `32`) | Trainer settings; under *RL* only `IMPROVEMENT_CUTOFF` is used, and only when set |
+| `RL_ALGO` | `reinforce` | *RL*: `--algo` |
+| `EPISODES` / `EVAL_EPISODES` | `100` / unset, the parser's `10` (`frozenlake`: `1000` / `100`) | *RL*: `--episodes` / `--eval_episodes` |
 | `TRAINING_SAMPLES` / `VALIDATION_SAMPLES` | unset (all) | `--training_samples` / `--validation_samples`, the main knob for a quicker noisy run |
 | `TEST_FRACTION` / `VALIDATION_FRACTION` | unset / `0.1` | UCI: `--test_fraction` / `--validation_fraction`, passed only when `TEST_FRACTION` is set (e.g. `TEST_FRACTION=0.1` for an 80/10/10 split with held-out test metrics) |
 | `TEST_SAMPLES` | `0` (all 10000) | Images: `--test_samples`, the official-test-split images each genome is scored on (`0` for all of them, empty for none) |
@@ -1072,7 +1105,7 @@ sh scripts/submit_exaqc_moo_jobs.sh 1 5 card fashion_mnist
 | `LOG_DIR` / `ARCHIVE_DIR` / `VENV` | `~/logs/exaqc_moo` / `~/genome_archives` / `~/envs/exaqc` | Slurm logs, archives, and the venv the job activates |
 | `DRY_RUN` | unset | Print the `sbatch` commands (or, for the job script, the search command) instead of running them |
 
-Only the card, the algorithm and the tag change the run name, so give each
+Only the card, the topology, the algorithm and the tag change the run name, so give each
 other combination of settings its own tag. Noisy simulation at 8 qubits is slow
 (each density-matrix step works on a 256 × 256 matrix): try a short run with
 `NUMBER_GENOMES`, `EPOCHS` and `TRAINING_SAMPLES` lowered first.
@@ -1275,6 +1308,56 @@ same fixed trainer settings: `--algo ppo --learning_rate 0.0005
 | `EVAL_SEED` | `50` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
 | `NOISE_TYPE` / `NOISE_P_1Q` / `NOISE_P_2Q` | unset | Synthetic noise: `--noise_type` / `--noise_p_1q` / `--noise_p_2q`, all three together or none |
 | `NOISE_CALIBRATION` / `NOISE_QUBITS` | unset | Chip noise: `--noise_calibration` / `--noise_qubits`, both together or none, and not with the synthetic variables |
+
+### [`reinforcement_learning_moo`](./src/examples/reinforcement_learning_moo.py)
+
+Runs the `reinforcement_learning` search with a multi-objective population,
+as [`classification_moo`](#classification_moo) does for classification: NSGA-II
+or NSGA-III keeps a Pareto front over two or more objectives (by default loss
+and the number of enabled gates).
+
+```
+mpiexec -n 12 python3 -m src.examples.reinforcement_learning_moo \
+    --env cartpole --algo reinforce --input_qubits 4 --output_qubits 2 \
+    --episodes 100 --number_genomes 1000 \
+    -ms uniform 1 3 -ps uniform 5 5 \
+    -qim amplitude -qom probs --encoding identity --decoding clipped \
+    --noise_device_card calibration_full \
+    --noise_calibration ibm_fez:2026-12-13 --noise_qubits 142,143,144,145 \
+    --objectives loss:1 p_fail:1 \
+    --out_dir ./artifacts/cartpole_card_nsga2 \
+    nsga2 --max_population_size 30
+```
+
+It takes every `reinforcement_learning` argument above (and the shared search,
+circuit and run-output arguments), except that the population sub-command is
+`nsga2` or `nsga3`, with the same options as in
+[`classification_moo`](#classification_moo). Fitness records `loss` (the
+negative weighted mean return) and `target_metric` (the evaluation return) as
+in `reinforcement_learning`, plus `n_enabled_gates` and `n_parameters`, and
+under `--noise_device_card` the hardware keys `p_fail`, `total_time_ns` and
+`n_entanglers`, all as in `classification_moo`. Under any noise it also scores
+the trained genome's best weights once more without noise, on the same
+evaluation episodes (its recorded `evaluation_seed`) and policy, and records
+`noise_gap`, the absolute difference between the evaluation return with and
+without noise (lower is better), with the noiseless return itself as
+`noiseless_eval_return_mean`. That costs one extra noiseless evaluation
+(`--eval_episodes` episodes) per genome. To maximize the return, use
+`target_metric:-1`.
+
+| Argument | Default | Description |
+|---|---|---|
+| `--objectives` | `loss:1 n_enabled_gates:1` | Two or more of `loss`, `target_metric`, `n_enabled_gates`, `n_parameters`, `p_fail`, `total_time_ns`, `n_entanglers`, `noise_gap` as `NAME:SIGN` (`p_fail`, `total_time_ns` and `n_entanglers` need `--noise_device_card`; `noise_gap` needs any noise); sign `1` minimizes, `-1` maximizes, a bare name minimizes. Keep another flag between it and the sub-command |
+| `--seed` | `0` | Seeds the NSGA population's selection (the episodes keep their own `--training_seed` / `--eval_seed`) |
+| `nsga2` / `nsga3` | *required* | Population sub-command, with `--max_population_size`, `--tournament_size` and (`nsga3`) `--reference_divisions` as in `classification_moo` |
+
+**Guidance.** Noisy RL is far costlier than noisy classification: every
+environment step is a noisy circuit evaluation, so a genome that learns to
+balance CartPole for 500 steps over 100 episodes runs tens of thousands of
+density-matrix simulations. Start with a short run (`--episodes`,
+`--number_genomes`). The [cluster script](#classification_moo) for
+`classification_moo` also submits these runs: give it an environment instead
+of a dataset.
 
 ### [`refine_genome`](./src/examples/refine_genome.py)
 
