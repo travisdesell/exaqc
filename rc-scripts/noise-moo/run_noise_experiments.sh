@@ -4,34 +4,42 @@
 # scripts/submit_exaqc_moo_jobs.sh, one Slurm job per run. Run it from the
 # EXAQC repository root on the cluster's login node:
 #
-#   bash run_paper_experiments.sh <experiment> [<min_run> <max_run>]
+#   bash run_noise_experiments.sh <experiment> [<min_run> <max_run>]
 #
-#   experiment   cards | core | sweep | objectives | ladder | components |
-#                placement | scaling | images | all
-#                (all = every UCI experiment; images is separate, see below)
+#   experiment   core | sweep | objectives | ladder | components | placement |
+#                scaling | images | all
+#                (all = every UCI experiment; images is separate, see below).
+#                Every experiment except scaling also takes the image
+#                datasets in DATASETS / SWEEP_DATASETS (needs DATA_DIR).
 #   min_run/max_run  run (seed) indices, default 1 10
 #
 # for example:
 #
-#   bash run_paper_experiments.sh cards              # once, before sweep/ladder
-#   DRY_RUN=1 bash run_paper_experiments.sh all      # print every sbatch line
-#   bash run_paper_experiments.sh core 1 10
+#   DRY_RUN=1 bash run_noise_experiments.sh all      # print every sbatch line
+#   bash run_noise_experiments.sh core 1 10
 #
-# Every arm uses the same search settings (the job script's UCI defaults:
-# 2000 genomes, population 30, 30 epochs, batch 3, lr 0.005, 1-3 mutations,
-# parent strategy uniform 5 5) and an 80/10/10 stratified split, so arms differ
-# only in what the experiment varies. Each arm gets its own tag, since
-# OBJECTIVES and NOISE_IDLE do not appear in the run name.
+# Every noisy arm builds its noise from the IBM calibration file itself
+# (--noise_device_card calibration / calibration_full); the noise-strength
+# sweep and the depolarizing rung transform it with --noise_scale and
+# --noise_depolarize, so no card files are needed. Every arm uses the same
+# search settings (the job script's defaults) and, for UCI, an 80/10/10
+# stratified split, so arms differ only in what the experiment varies. Each
+# arm gets its own tag, since OBJECTIVES and NOISE_IDLE do not appear in the
+# run name.
 #
 # Settings (environment variables):
 #   CALIBRATION  IBM calibration used everywhere (default ibm_fez:2026-11-27;
 #                fetch it first with src.examples.collect_calibration)
+#   GOOD4/GOOD6/GOOD8, BAD4/BAD6/BAD8
+#                good and poor qubit chains of 4, 6 and 8 qubits for that
+#                calibration (pick them with rank_chains.py)
 #   DATASETS     datasets for core/objectives/ladder/components/placement
 #                (default "iris wine seeds breast_cancer")
 #   SWEEP_DATASETS  datasets for the noise-strength sweep (default "iris wine seeds")
-#   SCALES       error scales for the sweep (default "0.5 1 2 5 10")
-#   CARD_DIR     where the generated card files live (default $HOME/exaqc_cards);
-#                keep them there: a restarted run reads its card from that path
+#   SCALES       error scales for the sweep (default "0.5 2 5 10"; scale 1 is
+#                core_full / core_noisytrain)
+#   BREAST_OUTPUT_QUBITS  output qubits for breast_cancer (unset keeps the
+#                submit script's default)
 #   IMAGE_DATASETS  datasets for the images experiment (default
 #                "mnist fashion_mnist cifar10"); 4/4 qubits on the GOOD4 chain,
 #                CNN encoder, the job script's image defaults (500 genomes,
@@ -44,21 +52,18 @@
 
 set -euo pipefail
 
-EXPERIMENT=${1:?usage: bash run_paper_experiments.sh <experiment> [<min_run> <max_run>]}
+EXPERIMENT=${1:?usage: bash run_noise_experiments.sh <experiment> [<min_run> <max_run>]}
 MIN_RUN=${2:-1}
 MAX_RUN=${3:-10}
 
 CALIBRATION=${CALIBRATION:-ibm_fez:2026-11-27}
 DATASETS=${DATASETS:-iris wine seeds breast_cancer}
 SWEEP_DATASETS=${SWEEP_DATASETS:-iris wine seeds}
-SCALES=${SCALES:-0.5 1 2 5 10}
-CARD_DIR=${CARD_DIR:-$HOME/exaqc_cards}
+SCALES=${SCALES:-0.5 2 5 10}
 SUBMIT="sh scripts/submit_exaqc_moo_jobs.sh"
-CAL_TAG=${CALIBRATION//:/_}
 
-# Qubit chains (4 qubits: iris, wine; 6: seeds; 8: breast_cancer). The defaults
-# are for ibm_fez 2026-11-27; for another calibration, pick new ones with
-# rank_chains.py and set GOOD4/GOOD6/GOOD8 and BAD4/BAD6/BAD8.
+# Qubit chains (4 qubits: iris, wine and the images; 6: seeds; 8:
+# breast_cancer). The defaults are for ibm_fez 2026-11-27.
 GOOD4=${GOOD4:-21,22,23,24}
 GOOD6=${GOOD6:-4,3,16,23,22,21}
 GOOD8=${GOOD8:-6,5,4,3,16,23,22,21}
@@ -86,34 +91,26 @@ bad_chain() {
     esac
 }
 
-# Card files made by make_ablation_cards.py for a chain: <stem>_x<scale>, <stem>_depol.
-card_file() {
-    local chain=$1 suffix=$2
-    echo "$CARD_DIR/device_card_${CAL_TAG}_${chain//,/-}_${suffix}.json"
-}
-
-need_card() {
-    [ -f "$1" ] || { echo "error: missing $1; run '$0 cards' first" >&2; exit 2; }
-}
-
 # submit <tag> <dataset> [VAR=value ...]: one job per run index.
 submit() {
     local tag=$1 dataset=$2
     shift 2
-    env "$@" $SUBMIT "$MIN_RUN" "$MAX_RUN" "$tag" "$dataset"
+    if [ "$dataset" = breast_cancer ] && [ -n "${BREAST_OUTPUT_QUBITS:-}" ]; then
+        set -- OUTPUT_QUBITS="$BREAST_OUTPUT_QUBITS" "$@"
+    fi
+    case "$dataset" in
+        mnist | fashion_mnist | cifar10)
+            # images are scored on their official test split, not a carved
+            # one, and read from DATA_DIR (jobs never download)
+            : "${DATA_DIR:?set DATA_DIR to the absolute folder holding the image datasets}"
+            env -u TEST_FRACTION -u VALIDATION_FRACTION DATA_DIR="$DATA_DIR" "$@" \
+                $SUBMIT "$MIN_RUN" "$MAX_RUN" "$tag" "$dataset"
+            ;;
+        *) env "$@" $SUBMIT "$MIN_RUN" "$MAX_RUN" "$tag" "$dataset" ;;
+    esac
 }
 
-cards() {
-    local dataset chain scales_csv
-    scales_csv=$(echo "$SCALES" | tr ' ' ',')
-    for dataset in $DATASETS $SWEEP_DATASETS; do
-        chain=$(good_chain "$dataset")
-        PYTHONPATH=. python "$(dirname "$0")/make_ablation_cards.py" --calibration "$CALIBRATION" --qubits "$chain" \
-            --scales "$scales_csv" --out_dir "$CARD_DIR"
-    done
-}
-
-# Core 1: noiseless search vs noise-aware training vs the full method.
+# Core: noiseless search vs noise-aware training vs the full method.
 core() {
     local dataset chain
     for dataset in $DATASETS; do
@@ -126,24 +123,22 @@ core() {
     done
 }
 
-# Core 3: noise-strength sweep, with and without the p_fail objective at each scale.
+# Noise-strength sweep: the full profile with all of its error scaled, with
+# and without the p_fail objective. The scale is part of the run name (_x5).
 sweep() {
-    local dataset chain scale label card
+    local dataset chain scale
     for dataset in $SWEEP_DATASETS; do
         chain=$(good_chain "$dataset")
         for scale in $SCALES; do
-            label=$(printf '%g' "$scale" | tr . p)
-            card=$(card_file "$chain" "x$label")
-            need_card "$card"
-            submit sweep_aware "$dataset" DEVICE_CARD="$card" NOISE_QUBITS="$chain" \
-                OBJECTIVES="loss:1 p_fail:1"
-            submit sweep_gates "$dataset" DEVICE_CARD="$card" NOISE_QUBITS="$chain" \
-                OBJECTIVES="loss:1 n_enabled_gates:1"
+            submit sweep_aware "$dataset" DEVICE_CARD=calibration_full NOISE_SCALE="$scale" \
+                NOISE_QUBITS="$chain" OBJECTIVES="loss:1 p_fail:1"
+            submit sweep_gates "$dataset" DEVICE_CARD=calibration_full NOISE_SCALE="$scale" \
+                NOISE_QUBITS="$chain" OBJECTIVES="loss:1 n_enabled_gates:1"
         done
     done
 }
 
-# Ablation 5: which objectives matter, and NSGA-II vs NSGA-III.
+# Objectives: which ones matter, and NSGA-II vs NSGA-III.
 # (loss + n_enabled_gates and NSGA-II loss + p_fail are core_noisytrain / core_full.)
 objectives() {
     local dataset chain
@@ -157,21 +152,21 @@ objectives() {
     done
 }
 
-# Ablation 6: noise-model detail ladder, depolarizing -> median card -> full profile.
-# (calibration_full is core_full.)
+# Noise-model ladder: depolarizing gates only -> median card -> full profile
+# (core_full). The depolarizing rung keeps each gate's median total error.
 ladder() {
-    local dataset chain card
+    local dataset chain
     for dataset in $DATASETS; do
         chain=$(good_chain "$dataset")
-        card=$(card_file "$chain" depol)
-        need_card "$card"
-        submit ladder_depol "$dataset" DEVICE_CARD="$card" NOISE_QUBITS="$chain" OBJECTIVES="loss:1 p_fail:1"
-        submit ladder_median "$dataset" DEVICE_CARD=calibration NOISE_QUBITS="$chain" OBJECTIVES="loss:1 p_fail:1"
+        submit ladder_depol "$dataset" DEVICE_CARD=calibration NOISE_DEPOLARIZE=1 NOISE_IDLE=0 \
+            NOISE_QUBITS="$chain" OBJECTIVES="loss:1 p_fail:1"
+        submit ladder_median "$dataset" DEVICE_CARD=calibration NOISE_QUBITS="$chain" \
+            OBJECTIVES="loss:1 p_fail:1"
     done
 }
 
-# Ablation 7: noise components. Gate errors only (median, no idle), median +
-# idle is ladder_median, full without idle here, full with everything is core_full.
+# Noise components: median gate errors only (no idle); median + idle is
+# ladder_median; full profile without idle here; everything is core_full.
 components() {
     local dataset chain
     for dataset in $DATASETS; do
@@ -183,7 +178,7 @@ components() {
     done
 }
 
-# Ablation 8: good vs bad qubit placement (the good chain is core_full).
+# Placement: a poor qubit chain (the good one is core_full).
 placement() {
     local dataset
     for dataset in $DATASETS; do
@@ -192,7 +187,7 @@ placement() {
     done
 }
 
-# Supporting: qubit scaling on iris, 4 / 6 / 8 input qubits (4 is core_full).
+# Scaling: iris on 6 and 8 input qubits (4 is core_full).
 scaling() {
     submit scale6q iris INPUT_QUBITS=6 DEVICE_CARD=calibration_full NOISE_QUBITS="$GOOD6" \
         OBJECTIVES="loss:1 p_fail:1"
@@ -214,7 +209,6 @@ images() {
 }
 
 case "$EXPERIMENT" in
-    cards) cards ;;
     core) core ;;
     sweep) sweep ;;
     objectives) objectives ;;

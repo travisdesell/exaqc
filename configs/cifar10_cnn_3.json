@@ -43,7 +43,7 @@
         }
     ],
     "adaptive_pool_size": [2, 2],
-    "fully_connected_layers": [],
+    "fully_connected_layers": [128],
     "dropout": 0.3,
 
     "epochs": 75,
