@@ -14,8 +14,9 @@ number of species is not capped. Parents are drawn by choosing a focal species
 uniformly from those eligible for the operator (any non-empty species for
 mutation and inter-species crossover; a species with at least the requested
 parent count for intra-species crossover), with a small inter-species rate.
-Global capacity is ``max_population_size`` (existing eviction policy). This
-strategy does not subclass or modify islands.
+Global capacity is ``max_population_size``: after the per-species cap, overflow
+drops the globally worst genome, including the newcomer. This strategy does
+not subclass or modify islands.
 """
 
 from __future__ import annotations
@@ -202,6 +203,10 @@ class SteadyStateSpeciation(PopulationStrategy):
                 species, when that path is eligible.
             max_species_size: Maximum retained genomes in any one species.
                 ``None`` uses ``max_population_size``. An explicit value must be
+                ``<=`` ``max_population_size``.
+            population_cutoff: Retained or evaluated genomes required before
+                initialization ends and crossover begins. ``None`` uses
+                ``max_population_size``. Must be ``>= 1`` and
                 ``<=`` ``max_population_size``.
             rng_seed: Seed for shuffle and parent draws; ``None`` is unseeded.
 
@@ -468,9 +473,9 @@ class SteadyStateSpeciation(PopulationStrategy):
         the same duplicate rule as steady state and islands. After assignment,
         a species above ``max_species_size`` drops its worst member (which may
         be the newcomer). An inserted genome that still pushes the global
-        population past ``max_population_size`` is subject to the global
-        eviction policy. Every evaluated genome is recorded (``True``),
-        discarded ones included, matching the steady-state contract.
+        population past ``max_population_size`` then drops the globally worst
+        genome, including the newcomer. Every evaluated genome is recorded
+        (``True``), discarded ones included, matching the steady-state contract.
 
         ``current_genome_number`` in ``kwargs`` is accepted and ignored.
 
@@ -746,10 +751,12 @@ class SteadyStateSpeciation(PopulationStrategy):
         return right.genome_number - left.genome_number
 
     def _evict(self, candidate: CircuitGenome) -> bool:
-        """Removes one genome so the population fits capacity.
+        """Removes the globally worst genome so the population fits capacity.
 
-        Prefers the worst non-singleton member. If every species is a
-        singleton, removes the global worst.
+        After the per-species cap has already been enforced, overflow past
+        ``max_population_size`` drops the worst retained genome, including the
+        newcomer. Equal fitness prefers the newer genome. A singleton can be
+        the victim, so a weak niche can disappear.
 
         Args:
             candidate: Genome that was just assigned.
@@ -760,11 +767,6 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         ordered = sorted(self._all_genomes(), key=cmp_to_key(self._eviction_compare))
         victim = ordered[-1]
-        for genome in reversed(ordered):
-            species = self._species_of(genome)
-            if species is not None and len(species.genomes) > 1:
-                victim = genome
-                break
         self._remove_member(victim)
         if victim is not candidate:
             self.note_removed(victim, "worse_than_population", candidate.genome_number)
