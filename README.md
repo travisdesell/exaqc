@@ -419,10 +419,16 @@ same duplicate rule as steady state and islands: two genomes with the same
 resident; worse is discarded). Disabled genes do not affect that check. The
 distance uses the genome's parameters after training.
 Parents are drawn by choosing a focal species uniformly from the live
-species eligible for the operator: any non-empty species for mutation and
-for inter-species crossover, and a species with at least the requested parent
-count for intra-species crossover. There is a small chance of inter-species
-crossover. Offspring are still assigned by examining species in cyclic order.
+species eligible for the operator: any non-empty species for mutation,
+one-parent requests, and inter-species crossover, and a species with at least
+the requested parent count for intra-species crossover. A one-parent request
+never mixes species. For two or more parents, `--inter_species_parent_rate`
+is the chance of mixing species when both intra- and inter-species mating can
+supply the requested parents. Rate `0` is intra-only. Rate `1` prefers
+inter-species mating and falls back to intra-species mating when inter-species
+mating is unavailable. An interior rate uses the only feasible route when the
+other cannot supply the requested parents. Offspring are still assigned by
+examining species in cyclic order.
 Each species holds at most
 `--max_species_size` genomes (joining a full niche drops that species' worst
 member); global capacity is `--max_population_size`. After that local cap,
@@ -439,7 +445,12 @@ the same way they do for islands. The archive's `run_info` records a
 `population_cutoff`, `species_threshold`, `circuit_distance`, `w_encoder`,
 `w_circuit`, `w_decoder`, and `inter_species_parent_rate`.
 Parent-selection metadata uses `crossover_type` values `mutation`, `intra`, and
-`inter` (islands instead use `intra-island` / `inter-island`). The local run
+`inter` (islands instead use `intra-island` / `inter-island`). Multi-parent
+crossover genomes also carry `route_forced`: `true` when feasibility selected
+the only available route for an interior `--inter_species_parent_rate`, or when
+rate `1` fell back to intra-species mating; `false` when both routes were
+feasible or the request used the configured intra-only route at rate `0`.
+One-parent requests and mutations omit the key. The local run
 scripts accept `POPULATION=steady_state_speciation` (with `SPECIES_THRESHOLD`);
 a breast-cancer wrapper that also exercises this strategy alongside the others
 is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
@@ -455,7 +466,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 | `--w_encoder` | `1/3` | Weight on the encoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_circuit` | `1/3` | Weight on the circuit distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_decoder` | `1/3` | Weight on the decoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
-| `--inter_species_parent_rate` | `0.1` | Fraction of multi-parent requests that mix two species |
+| `--inter_species_parent_rate` | `0.1` | Probability a multi-parent request mixes species when both intra- and inter-species mating can supply the requested parents. `0` is intra-only. `1` prefers inter-species mating and falls back to intra-species mating when inter-species mating is unavailable. Interior rates use the sole feasible route when the other cannot supply the requested parents |
 
 ### Choosing a population strategy
 
