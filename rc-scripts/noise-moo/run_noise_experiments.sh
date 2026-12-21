@@ -10,7 +10,10 @@
 #                scaling | images | all
 #                (all = every UCI experiment; images is separate, see below).
 #                Every experiment except scaling also takes the image
-#                datasets in DATASETS / SWEEP_DATASETS (needs DATA_DIR).
+#                datasets in DATASETS / SWEEP_DATASETS (needs DATA_DIR), and
+#                the RL environments cartpole, frozenlake (4-qubit chains),
+#                walker2d (6) and mountaincar_continuous (the first 2 qubits
+#                of the 4-qubit chains).
 #   min_run/max_run  run (seed) indices, default 1 10
 #
 # for example:
@@ -46,6 +49,9 @@
 #                20 epochs, batch 32, lr 0.001, full splits, official test set)
 #   DATA_DIR     absolute path holding MNIST/, FashionMNIST/ and
 #                cifar-10-batches-py/ (required for images; jobs never download)
+#   INPUT_QUBITS / OUTPUT_QUBITS  qubit counts for the image datasets (passed
+#                to the submit script; the image chains follow INPUT_QUBITS)
+#   TAG_SUFFIX   appended to every tag, e.g. _6q
 #   DRY_RUN      print the sbatch commands instead of submitting
 # Anything else the submit script reads (N_TASKS, TIME_LIMIT, ACCOUNT, ...)
 # passes through.
@@ -73,11 +79,14 @@ BAD8=${BAD8:-65,77,85,84,83,96,103,104}
 
 export TEST_FRACTION=0.1 VALIDATION_FRACTION=0.1 NOISE_CALIBRATION=$CALIBRATION
 
-# The good (low-error) chain for each dataset's input qubits.
+# The good (low-error) chain for each dataset's input qubits. The image
+# datasets take INPUT_QUBITS (4, 6 or 8; default 4).
 good_chain() {
     case "$1" in
-        iris | wine | mnist | fashion_mnist | cifar10) echo "$GOOD4" ;;
-        seeds) echo "$GOOD6" ;;
+        iris | wine | cartpole | frozenlake) echo "$GOOD4" ;;
+        mnist | fashion_mnist | cifar10) eval "echo \"\$GOOD${INPUT_QUBITS:-4}\"" ;;
+        seeds | walker2d) echo "$GOOD6" ;;
+        mountaincar_continuous) echo "$GOOD4" | cut -d, -f1-2 ;;
         breast_cancer) echo "$GOOD8" ;;
     esac
 }
@@ -85,15 +94,19 @@ good_chain() {
 # A poor chain of the same length (90th percentile of usable chains).
 bad_chain() {
     case "$1" in
-        iris | wine | mnist | fashion_mnist | cifar10) echo "$BAD4" ;;
-        seeds) echo "$BAD6" ;;
+        iris | wine | cartpole | frozenlake) echo "$BAD4" ;;
+        mnist | fashion_mnist | cifar10) eval "echo \"\$BAD${INPUT_QUBITS:-4}\"" ;;
+        seeds | walker2d) echo "$BAD6" ;;
+        mountaincar_continuous) echo "$BAD4" | cut -d, -f1-2 ;;
         breast_cancer) echo "$BAD8" ;;
     esac
 }
 
 # submit <tag> <dataset> [VAR=value ...]: one job per run index.
 submit() {
-    local tag=$1 dataset=$2
+    # TAG_SUFFIX (e.g. _6q) keeps runs that differ only in qubit counts, which
+    # the run name does not show, in separate archives
+    local tag=$1${TAG_SUFFIX:-} dataset=$2
     shift 2
     if [ "$dataset" = breast_cancer ] && [ -n "${BREAST_OUTPUT_QUBITS:-}" ]; then
         set -- OUTPUT_QUBITS="$BREAST_OUTPUT_QUBITS" "$@"
@@ -104,6 +117,11 @@ submit() {
             # one, and read from DATA_DIR (jobs never download)
             : "${DATA_DIR:?set DATA_DIR to the absolute folder holding the image datasets}"
             env -u TEST_FRACTION -u VALIDATION_FRACTION DATA_DIR="$DATA_DIR" "$@" \
+                $SUBMIT "$MIN_RUN" "$MAX_RUN" "$tag" "$dataset"
+            ;;
+        cartpole | frozenlake | mountaincar_continuous | walker2d)
+            # environments have no dataset to split
+            env -u TEST_FRACTION -u VALIDATION_FRACTION "$@" \
                 $SUBMIT "$MIN_RUN" "$MAX_RUN" "$tag" "$dataset"
             ;;
         *) env "$@" $SUBMIT "$MIN_RUN" "$MAX_RUN" "$tag" "$dataset" ;;
