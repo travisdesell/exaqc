@@ -108,11 +108,16 @@ def test_default_startup_uses_the_mutation_strategy() -> None:
     assert search.reserved_innovation_max == 0
 
 
-def test_empty_initializer_rejects_zero_startup_mutations() -> None:
-    """An empty seed cannot start with zero mutations."""
+def test_startup_strategy_rejects_zero_mutations() -> None:
+    """Startup mutation counts use the same minimum of 1 as later breeding."""
 
     with pytest.raises(SystemExit):
         _search(startup_mutation_strategy=["uniform", "0", "0"])
+    with pytest.raises(SystemExit):
+        _search(
+            initializer="entangled",
+            startup_mutation_strategy=["uniform", "0", "0"],
+        )
 
 
 def test_entangled_seed_shares_homologous_innovation_ids() -> None:
@@ -236,13 +241,13 @@ def test_spanning_tree_connects_every_wire() -> None:
 
 
 def test_startup_mutations_do_not_change_later_mutation_strategy() -> None:
-    """A startup range of 0 is allowed for entangled seeds only."""
+    """A startup range can differ from the later mutation range."""
 
     search = _search(
         initializer="entangled",
-        startup_mutation_strategy=["uniform", "0", "0"],
+        startup_mutation_strategy=["uniform", "2", "5"],
     )
-    assert search.get_startup_mutation_count() == 0
+    assert 2 <= search.get_startup_mutation_count() <= 5
     assert search.mutation_strategy == ["uniform", "1", "2"]
 
 
@@ -270,24 +275,6 @@ def test_empty_startup_uses_the_startup_range() -> None:
     assert child.metadata["initializer"] == "empty"
     assert 2 <= child.metadata["startup_mutations"] <= 5
     assert search.mutation_strategy == ["uniform", "1", "2"]
-    assert child.is_valid()
-
-
-def test_entangled_alone_copies_the_graph_state_seed() -> None:
-    """Entangled-alone initialization evaluates the seed with no mutations."""
-
-    search = _search(
-        initializer="entangled",
-        startup_mutation_strategy=["uniform", "0", "0"],
-    )
-    child = search.generate_genome()
-    methods = [gate.method_name for gate in child.gates]
-    assert child.metadata["initializer"] == "entangled"
-    assert child.metadata["startup_mutations"] == 0
-    assert methods.count("ry") == 2
-    assert methods.count("cz") == 1
-    assert child.metadata["seed_edges"] == [[0, 1]]
-    assert child.get_gate_innovations() == [1, 2, 3]
     assert child.is_valid()
 
 

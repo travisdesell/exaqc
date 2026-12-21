@@ -16,7 +16,7 @@
 # Trainer and circuit defaults follow the Walker2d runs whose Adam steps usually
 # added nothing, artifacts/exaqc_eval30_param_gates_*walker2d* : PPO, learning
 # rate 0.0005, 20 episodes, improvement cutoff 5, 30 eval episodes, log every
-# episode, entropy 0.015, u3 / probs, mutation uniform 1 3, parents uniform 2 5,
+# episode, entropy 0.015, u3 / probs, mutation uniform 1 5, parents uniform 2 5,
 # eval seed 1000, train_vs_validation_bias 0. The genome budget stays 10000.
 # Crossover rates and --ppo_minibatch stay at the entry-point defaults (0, 0.2,
 # 0.1, 128), which already match those runs.
@@ -230,7 +230,7 @@ COMMAND=(
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"
-    --mutation_strategy uniform 1 3
+    --mutation_strategy uniform 1 5
     --initializer "$INITIALIZER"
     ${STARTUP_MUTATION_ARGUMENTS[@]+"${STARTUP_MUTATION_ARGUMENTS[@]}"}
     --parent_strategy uniform 2 5

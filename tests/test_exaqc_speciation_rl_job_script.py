@@ -204,7 +204,7 @@ def test_job_command_parses(environment: str) -> None:
     assert args.number_genomes == 10000
     assert args.quantum_input_mode == "u3"
     assert args.quantum_output_mode == "probs"
-    assert args.mutation_strategy == ["uniform", "1", "3"]
+    assert args.mutation_strategy == ["uniform", "1", "5"]
     assert args.parent_strategy == ["uniform", "2", "5"]
     assert args.ppo_minibatch == 128
     assert environment_knob_kwargs(args, environment) == {}

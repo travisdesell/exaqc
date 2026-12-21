@@ -53,7 +53,7 @@ run_classification() {
     --input_qubits "$INPUT_QUBITS" \
     --output_qubits "$OUTPUT_QUBITS" \
     --batch_size 3 \
-    --mutation_strategy uniform 1 3 \
+    --mutation_strategy uniform 1 5 \
     --parent_strategy uniform 5 5 \
     --binary_crossover_rate 0.1 \
     --n_ary_crossover_rate 0.1 \

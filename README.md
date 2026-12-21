@@ -275,7 +275,7 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 | Argument | Default | Description |
 |---|---|---|
 | `--mutation_strategy`, `-ms` | *required* | How many mutations each child gets after initialization: `uniform <min> <max>` (integers, min ≥ 1) or `exponential <scale>` |
-| `--startup_mutation_strategy` | `None` | Mutation-count distribution used only during initialization. Same format as `--mutation_strategy`, except `uniform` may use min 0. When omitted, initialization uses `--mutation_strategy` |
+| `--startup_mutation_strategy` | `None` | Mutation-count distribution used only during initialization. Same format as `--mutation_strategy`. When omitted, initialization uses `--mutation_strategy` |
 | `--initializer` | `empty` | Startup circuit: `empty` mutates one empty seed; `entangled` builds a graph-state seed on every configured wire |
 | `--parent_strategy`, `-ps` | *required* | How many parents an n-ary crossover uses: `uniform <min> <max>` (integers, min ≥ 2) or `exponential <scale>` |
 | `--binary_crossover_rate` | `0.0` | Fraction of children made by two-parent crossover |
@@ -1003,7 +1003,7 @@ suits `probs`. Fitness records `loss` and `target_metric` (mean class accuracy).
 **Script.** [`scripts/run_classification.sh`](./scripts/run_classification.sh)
 runs the non-vision datasets locally, configured by the
 [shared variables](#local-run-scripts) and these. It fixes
-`-ms uniform 1 3 -ps uniform 2 5` and crossover rates of `0.0` (binary), `0.2`
+`-ms uniform 1 5 -ps uniform 2 5` and crossover rates of `0.0` (binary), `0.2`
 (n-ary) and `0.1` (exponential).
 
 | Variable | Default | Description |
@@ -1206,7 +1206,7 @@ configured by the [shared variables](#local-run-scripts) and these. It is the
 local counterpart to the cluster job script `scripts/exaqc_rl_job.sh`, with the
 same fixed trainer settings: `--algo ppo --learning_rate 0.0005
 --rollout_steps 2048 --max_steps 1000 --entropy_coef 0.015 --eval_episodes 20
---ema_alpha 0.1 -ms uniform 1 3 -ps uniform 2 5`.
+--ema_alpha 0.1 -ms uniform 1 5 -ps uniform 2 5`.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -1228,7 +1228,7 @@ defaults follow the Walker2d islands runs
 --rollout_steps 2048 --max_steps 1000 --entropy_coef 0.015 --episodes 20
 --eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1 --log_every 1
 --improvement_cutoff 5 --train_vs_validation_bias 0.0 -qim u3 -qom probs
---mutation_strategy uniform 1 3 --parent_strategy uniform 2 5`). The genome
+--mutation_strategy uniform 1 5 --parent_strategy uniform 2 5`). The genome
 budget is `10000` rather than those runs' `50000`. Population defaults are 300
 genomes with at most 15 genomes per species (species count uncapped), threshold
 `3.0`, and the full three-term distance

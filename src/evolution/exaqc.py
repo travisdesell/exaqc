@@ -171,10 +171,8 @@ class EXAQC:
             default=None,
             help=(
                 "Mutation-count distribution used only while the population is "
-                "initializing. Same format as --mutation_strategy, except "
-                "'uniform <min> <max>' may use min 0 so an entangled seed can "
-                "be evaluated with no startup mutations. When omitted, "
-                "initialization uses --mutation_strategy."
+                "initializing. Same format as --mutation_strategy. When "
+                "omitted, initialization uses --mutation_strategy."
             ),
         )
 
@@ -266,7 +264,7 @@ class EXAQC:
                 every configured wire.
             startup_mutation_strategy: mutation-count distribution used only
                 while the population is initializing. ``None`` uses
-                ``mutation_strategy``. ``uniform`` may use min 0.
+                ``mutation_strategy``.
 
         Returns:
             None. Sets the search's configuration and state, including
@@ -313,13 +311,7 @@ class EXAQC:
             exit(1)
         if startup_mutation_strategy is None:
             startup_mutation_strategy = list(mutation_strategy)
-        self.validate_mutation_strategy(startup_mutation_strategy, allow_zero=True)
-        if (
-            initializer == "empty"
-            and self._strategy_minimum(startup_mutation_strategy) < 1
-        ):
-            logger.error("the empty initializer requires at least one startup mutation")
-            exit(1)
+        self.validate_mutation_strategy(startup_mutation_strategy)
         if initializer == "entangled":
             try:
                 require_entangled_gates(gate_specifications)
@@ -444,22 +436,17 @@ class EXAQC:
                 species=None,
             )
 
-    def validate_mutation_strategy(
-        self, mutation_strategy: list[str], allow_zero: bool = False
-    ) -> None:
+    def validate_mutation_strategy(self, mutation_strategy: list[str]) -> None:
         """Validates a mutation-count strategy and exits if it is malformed.
 
         Args:
             mutation_strategy: Strategy tokens from the command line.
-            allow_zero: When ``True``, ``uniform`` may use min 0. Used only
-                for ``--startup_mutation_strategy``.
 
         Returns:
             None. Logs an error and exits the process if the strategy is
             invalid.
         """
 
-        minimum = 0 if allow_zero else 1
         if mutation_strategy[0] == "uniform":
             if len(mutation_strategy) != 3:
                 logger.error(
@@ -468,13 +455,10 @@ class EXAQC:
                 )
                 exit(1)
 
-            if (
-                not mutation_strategy[1].isdigit()
-                or int(mutation_strategy[1]) < minimum
-            ):
+            if not mutation_strategy[1].isdigit() or int(mutation_strategy[1]) < 1:
                 logger.error(
-                    "<min> value for uniform strategy must be an int and at least "
-                    f"{minimum}, but value provided was {mutation_strategy[1]}"
+                    "<min> value for uniform strategy must be an int and at least 1, but value "
+                    f"provided was {mutation_strategy[1]}"
                 )
                 exit(1)
 
@@ -581,20 +565,6 @@ class EXAQC:
 
         return hyperparameters
 
-    def _strategy_minimum(self, mutation_strategy: list[str]) -> int:
-        """Returns the smallest mutation count a strategy can draw.
-
-        Args:
-            mutation_strategy: Validated strategy tokens.
-
-        Returns:
-            The uniform minimum, or 1 for an exponential strategy.
-        """
-
-        if mutation_strategy[0] == "uniform":
-            return int(mutation_strategy[1])
-        return 1
-
     def _draw_mutation_count(self, mutation_strategy: list[str]) -> int:
         """Draws one mutation count from a validated strategy.
 
@@ -609,7 +579,7 @@ class EXAQC:
             min_value = int(mutation_strategy[1])
             max_value = int(mutation_strategy[2])
             # inclusive of both endpoints: 'uniform 1 3' -> {1, 2, 3},
-            # 'uniform 5 5' -> {5}, 'uniform 0 0' -> {0}.
+            # 'uniform 5 5' -> {5}.
             n_mutations = random.choice(range(min_value, max_value + 1))
             logger.info(f"uniform mutation count generated: {n_mutations}")
             return n_mutations
@@ -632,8 +602,7 @@ class EXAQC:
         """Draws how many mutations an initialization child receives.
 
         Returns:
-            How many startup mutations to apply. May be 0 for an entangled
-            seed evaluated without startup mutations.
+            How many startup mutations to apply.
         """
 
         return self._draw_mutation_count(self.startup_mutation_strategy)
@@ -854,13 +823,7 @@ class EXAQC:
                     "startup_mutations": mutation_count,
                 }
                 parent = self._startup_parent()
-                if mutation_count == 0:
-                    child = parent.copy(genome_number=None)
-                    child.metadata = metadata
-                    child.metadata["parent_genomes"] = [parent.genome_number]
-                    child.metadata["generated_by"] = []
-                else:
-                    child = self.mutate(parent, metadata, mutation_count)
+                child = self.mutate(parent, metadata, mutation_count)
                 child.metadata["initializer"] = self.initializer
                 child.metadata["startup_mutations"] = mutation_count
                 if "seed_edges" in parent.metadata:
