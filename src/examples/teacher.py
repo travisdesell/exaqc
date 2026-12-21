@@ -47,7 +47,7 @@ from src.datasets.teacher_loaders import (
 )
 
 from src.evolution.exaqc import EXAQC
-from src.evolution.master_worker import run_evolution
+from src.evolution.master_worker import abort_job_on_uncaught_exception, run_evolution
 from src.evolution.population_strategy import PopulationStrategy
 from src.objectives.teacher_objective import TeacherObjective, compare
 from src.utils import restart
@@ -195,7 +195,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """Runs a quantum-teacher imitation experiment."""
+    """Runs a quantum-teacher imitation experiment.
+
+    Returns:
+        None. Writes the run's outputs under ``--out_dir``.
+    """
+
+    # An error on one MPI rank must end the job, not leave the others waiting.
+    abort_job_on_uncaught_exception()
 
     parser = build_parser()
     args = parser.parse_args()

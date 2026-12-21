@@ -26,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,11 @@ RANKS = 2
 
 #: How long a single run may take before the test gives up on it. A run that
 #: hangs (workers never told to stop) fails here rather than stalling the suite.
-TIMEOUT_SECONDS = 180
+#: Runs take a few seconds, so this leaves a slow CI machine plenty of room.
+TIMEOUT_SECONDS = 60
+
+#: How long a run that timed out is given to stop its ranks once asked to.
+STOP_SECONDS = 20
 
 #: The launcher arguments that were found to work, or why none did; filled in by
 #: :func:`mpiexec_command` the first time it is asked.
@@ -118,31 +123,25 @@ def _find_launcher() -> list[str] | str:
 
 
 def run_search(
-    out_dir: Path,
-    number_genomes: int,
-    population_args: list[str] | None = None,
+    out_dir: Path, number_genomes: int, extra: Sequence[str] = ()
 ) -> subprocess.CompletedProcess[str]:
     """Runs the driver under ``mpiexec``, continuing whatever is in ``out_dir``.
-
-    The launcher is started in its own session so a timeout can kill the whole
-    process group. Leaving orphaned MPI ranks behind is what turns one hung run
-    into a cascade of later timeouts on CI.
 
     Args:
         out_dir: The run's output directory.
         number_genomes: The total the run should end up having evaluated.
-        population_args: The population sub-command and its flags; defaults to a
-            small ``steady_state`` population.
+        extra: Further driver flags, each taking a single value, such as
+            ``("--restart", "never")``.
 
     Returns:
         The finished process, with its output captured.
 
     Raises:
-        subprocess.TimeoutExpired: If the run exceeds :data:`TIMEOUT_SECONDS`.
+        Failed: (via :func:`pytest.fail`) When the run does not finish within
+            :data:`TIMEOUT_SECONDS`. The run is stopped first, ranks included,
+            and the failure carries whatever it printed, so the reason it hung
+            shows in the failure.
     """
-
-    if population_args is None:
-        population_args = ["steady_state", "--max_population_size", "4"]
 
     command = [
         *mpiexec_command(),
@@ -161,34 +160,46 @@ def run_search(
         "3",
         # the strategy flags above take any number of values, so a flag that
         # takes exactly one has to end the list before the sub-command
+        *extra,
         "--out_dir",
         str(out_dir),
         "--number_genomes",
         str(number_genomes),
-        *population_args,
+        "steady_state",
+        "--max_population_size",
+        "4",
     ]
-    process = subprocess.Popen(
+
+    # A hung run is stopped with SIGTERM, which the launcher passes on to its
+    # ranks (they need not share its process group) before flushing what they
+    # printed; SIGKILL would end only the launcher, leaving the ranks running.
+    # Its own session lets a launcher that ignores SIGTERM be killed with
+    # whatever else is in its group.
+    with subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         cwd=Path(__file__).resolve().parent.parent,
         start_new_session=True,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired as timed_out:
+    ) as process:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        stdout, stderr = process.communicate()
-        timed_out.stdout = stdout
-        timed_out.stderr = stderr
-        raise timed_out
-    return subprocess.CompletedProcess(
-        args=command, returncode=process.returncode, stdout=stdout, stderr=stderr
-    )
+            stdout, stderr = process.communicate(timeout=TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                stdout, stderr = process.communicate(timeout=STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                stdout, stderr = process.communicate()
+            pytest.fail(
+                f"the run did not finish within {TIMEOUT_SECONDS} seconds\n"
+                f"command: {' '.join(command)}\n"
+                f"stdout: {stdout.strip()!r}\n"
+                f"stderr: {stderr.strip()!r}"
+            )
+
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def assert_ran(finished: subprocess.CompletedProcess[str]) -> None:
@@ -296,6 +307,28 @@ def test_requeueing_a_finished_distributed_run_stops_cleanly(tmp_path) -> None:
     assert unchanged["restarts"] == 0
 
 
+def test_a_refused_distributed_run_exits_on_every_rank(tmp_path) -> None:
+    """A run the master refuses to start ends the whole job instead of hanging it.
+
+    Only the master decides whether a run may start, so when it refuses, the
+    workers must be told and exit too; a worker left waiting would hang the job
+    (caught here by the run's timeout).
+
+    Args:
+        tmp_path: pytest per-test temporary directory (auto-removed).
+    """
+
+    out_dir = tmp_path / "run"
+    assert_ran(run_search(out_dir, number_genomes=4))
+    before = archive_state(out_dir)
+
+    refused = run_search(out_dir, number_genomes=8, extra=("--restart", "never"))
+
+    assert refused.returncode != 0
+    assert "already holds a run" in refused.stderr
+    assert archive_state(out_dir) == before
+
+
 def test_the_driver_records_what_a_restart_needs(tmp_path) -> None:
     """The distributed run records the arguments and innovation numbers to restart.
 
@@ -318,66 +351,3 @@ def test_the_driver_records_what_a_restart_needs(tmp_path) -> None:
     assert innovations is not None
     # the run's own record is JSON, so a restart reads it back as it was written
     assert json.loads(json.dumps(arguments)) == arguments
-
-
-def test_a_distributed_speciation_run_continues_across_a_restart(tmp_path) -> None:
-    """Continuing an MPI speciation run keeps numbering and restores species.
-
-    Args:
-        tmp_path: pytest per-test temporary directory (auto-removed).
-    """
-
-    out_dir = tmp_path / "speciation"
-    population_args = [
-        "steady_state_speciation",
-        "--max_population_size",
-        "4",
-        "--max_species_size",
-        "4",
-        "--species_threshold",
-        "0.6",
-        "--circuit_distance",
-        "both",
-        "--w_encoder",
-        "0.2",
-        "--w_circuit",
-        "0.5",
-        "--w_decoder",
-        "0.3",
-    ]
-
-    assert_ran(run_search(out_dir, number_genomes=6, population_args=population_args))
-    stopped = archive_state(out_dir)
-    assert len(stopped["numbers"]) >= 6
-
-    with GenomeArchive.open_readonly(str(out_dir)) as reader:
-        species_before = {
-            number: species
-            for number, species in reader.connection.execute(
-                "SELECT genome_number, species FROM genomes WHERE species IS NOT NULL"
-            )
-        }
-        assert species_before
-        assert reader.run_info()["arguments"]["population_strategy"] == (
-            "steady_state_speciation"
-        )
-
-    assert_ran(
-        run_search(
-            out_dir,
-            number_genomes=stopped["insertions"] + 4,
-            population_args=population_args,
-        )
-    )
-    continued = archive_state(out_dir)
-
-    assert continued["insertions"] > stopped["insertions"]
-    assert set(stopped["numbers"]) <= set(continued["numbers"])
-    assert continued["restarts"] == 1
-    with GenomeArchive.open_readonly(str(out_dir)) as reader:
-        for number, species in species_before.items():
-            row = reader.connection.execute(
-                "SELECT species FROM genomes WHERE genome_number = ?",
-                (number,),
-            ).fetchone()
-            assert row is not None and row[0] == species

@@ -687,6 +687,62 @@ class CircuitGenome:
 
         return new_genome
 
+    def retarget(self, target: str) -> None:
+        """Switches this genome and all its gates to a different backend.
+
+        Renames every gate's parameter keys to ``target``'s naming convention
+        (see :meth:`Gate.retarget`) and updates ``self.target`` so the next
+        :meth:`initialize_model` builds the circuit on that backend. This makes
+        it possible to run a genome evolved on one backend (e.g. the pennylane
+        search) on the other (e.g. qiskit, toward real hardware).
+
+        Call this **before** :meth:`initialize_model`; it only re-labels the
+        genome and does not rebuild an already-built ``hybrid_model``.
+
+        Note:
+            The trained gate angles and the classical encoder/decoder are
+            untouched, so the rebuilt model is numerically equivalent. The two
+            backends index the ``probs`` readout in opposite bit orders
+            (pennylane big-endian, qiskit little-endian -- a backend-native
+            convention the teacher circuits depend on, so it is not changed in
+            :meth:`generate_qiskit_circuit`). Crossing backends therefore
+            reverses the genome's output-qubit order, which flips the readout
+            index between the two conventions so the decoder sees the same
+            probability vector it was trained against. Reversal is its own
+            inverse, so a round trip restores the original order.
+
+        Args:
+            target: The backend to switch to -- ``"qiskit"`` or ``"pennylane"``.
+
+        Returns:
+            None. Mutates the genome and its gates in place. A no-op if the
+            genome is already on ``target``.
+
+        Raises:
+            ValueError: If ``target`` is neither ``"qiskit"`` nor
+                ``"pennylane"``.
+        """
+
+        if target not in ("qiskit", "pennylane"):
+            raise ValueError(
+                f"Unknown target {target!r}; expected 'qiskit' or 'pennylane'."
+            )
+
+        if target == self.target:
+            return
+
+        for gate in self.gates:
+            gate.retarget(target)
+
+        # Reconcile the opposite probs bit-ordering of the two backends by
+        # reversing the output-qubit order (see this method's Note). Both the
+        # serialized qubit list and the cached circuit indexes are reversed so
+        # the next initialize_model measures in the matching order.
+        self.output_qubits = list(reversed(self.output_qubits))
+        self.output_indexes = list(reversed(self.output_indexes))
+
+        self.target = target
+
     def add_existing_gate(self, gate: Gate) -> None:
         """
         Adds a new already created gate to this quantum circuit, keeping the
@@ -851,17 +907,48 @@ class CircuitGenome:
 
         return parameter_list
 
+    def get_active_parameters_as_list(self) -> list[float]:
+        """Gets the parameter values of only the gates added to the circuit.
+
+        A gate is "active" when it is enabled and not currently dropped -- i.e.
+        exactly the gates :meth:`generate_qiskit_circuit` places into the
+        circuit. The qiskit backend sizes its weight ``ParameterVector`` to
+        these gates alone (qiskit's ``SamplerQNN`` requires the declared weight
+        parameters to match the circuit's free parameters exactly), so the
+        values copied into the trained weights must line up with them one for
+        one. Disabled/dropped gates are skipped here, unlike
+        :meth:`get_parameters_as_list`, which returns every gate's parameters.
+
+        Returns:
+            The active gates' parameter values, in gate order, as a list of
+            floats.
+        """
+
+        return [
+            value
+            for gate in self.gates
+            if gate.enabled and not self.is_gate_dropped(gate)
+            for value in gate.parameters.values()
+        ]
+
     def set_parameters_from_list(
-        self, parameter_list: list[float | Tensor]
+        self, parameter_list: list[float | Tensor], active_only: bool = False
     ) -> list[float | Tensor]:
         """
-        This takes a list of parameters, in the same order as those generated
-        by the `get_parameters_as_list` method and sets the float values of
-        all the gate parameters from them.
+        This takes a list of parameters and sets the float values of the gate
+        parameters from them, in the same order as the matching getter.
 
         Args:
             parameter_list: is a list of floating point or tensor values which
-                will be used to set the gate parameter values.
+                will be used to set the gate parameter values. When
+                ``active_only`` is False it must line up with
+                :meth:`get_parameters_as_list` (every gate); when True it must
+                line up with :meth:`get_active_parameters_as_list` (only the
+                enabled, non-dropped gates).
+            active_only: if True, only the active gates (enabled and not dropped)
+                are written, matching the qiskit weight vector; if False, every
+                gate is written, matching the pennylane weight vector. This must
+                agree with how the list being passed in was produced.
 
         Returns:
             The same ``parameter_list`` that was passed in (for convenience
@@ -870,6 +957,12 @@ class CircuitGenome:
 
         offset = 0
         for gate in self.gates:
+            is_active = gate.enabled and not self.is_gate_dropped(gate)
+            if active_only and not is_active:
+                # Skip gates that were left out of the (qiskit) weight vector, so
+                # their stored parameters are preserved rather than being read
+                # from the wrong position in a shorter list.
+                continue
             # set each gate and its parameters using the weight vector
             for parameter_name, value in gate.parameters.items():
                 gate.parameters[parameter_name] = parameter_list[offset]
@@ -908,19 +1001,22 @@ class CircuitGenome:
             # get the quantum parameter list so we can use this to set
             # the CircuitGenome gate parameters
 
-            # of course pennylane and qiskit use a slightly different name for weights
-            quantum_parameter_list = None
+            # of course pennylane and qiskit use a slightly different name for
+            # weights -- and a different length. PennyLane's weight tensor covers
+            # every gate (disabled ones included, just unused), while qiskit's
+            # covers only the active gates added to the circuit (see
+            # generate_qiskit_circuit), so each is written back with the matching
+            # gate set.
             if self.target == "pennylane":
                 quantum_parameter_list = current_state_dict[
                     "quantum_layer.weights"
                 ].tolist()
+                self.set_parameters_from_list(quantum_parameter_list)
             else:
                 quantum_parameter_list = current_state_dict[
                     "quantum_layer.weight"
                 ].tolist()
-
-            # logger.debug(f"quantum parameter list: {quantum_parameter_list}")
-            self.set_parameters_from_list(quantum_parameter_list)
+                self.set_parameters_from_list(quantum_parameter_list, active_only=True)
 
     def parameters(self) -> Iterator[torch.nn.Parameter]:
         """Returns the trainable parameters of the genome's hybrid model.
@@ -942,14 +1038,18 @@ class CircuitGenome:
     def count_trainable_parameters(self) -> int:
         """Counts the parameters training actually updates.
 
-        The quantum weight vector holds one entry per gate parameter for *every*
-        gate, disabled ones included, but disabled gates are skipped in the
-        forward pass, so their parameters are never connected to the loss. They
-        are left out: what remains is the encoder's and decoder's trainable
-        weights plus the parameters of enabled gates. A genome whose count is
-        zero has nothing connected to the loss, so trainers evaluate it rather
-        than train it (``backward()`` would fail with "element 0 of tensors does
-        not require grad").
+        What training updates is the encoder's and decoder's trainable weights
+        plus the parameters of the enabled gates; disabled gates are skipped in
+        the forward pass, so their parameters are never connected to the loss. A
+        genome whose count is zero has nothing connected to the loss, so trainers
+        evaluate it rather than train it (``backward()`` would fail with "element
+        0 of tensors does not require grad").
+
+        This is computed backend-independently -- the classical (non-quantum)
+        trainable weights plus one count per enabled gate parameter -- so it does
+        not depend on how long each backend's quantum weight vector is. (They
+        differ: pennylane's holds a slot for every gate, qiskit's only for the
+        gates actually added to the circuit.)
 
         Requires :meth:`initialize_model` to have already been called.
 
@@ -957,11 +1057,15 @@ class CircuitGenome:
             The number of parameters training updates.
         """
 
-        n_parameters = sum(p.numel() for p in self.parameters() if p.requires_grad)
-        disabled_gate_parameters = sum(
-            len(gate.parameters) for gate in self.gates if not gate.enabled
+        classical_parameters = sum(
+            parameter.numel()
+            for name, parameter in self.hybrid_model.named_parameters()
+            if parameter.requires_grad and not name.startswith("quantum_layer")
         )
-        return n_parameters - disabled_gate_parameters
+        enabled_gate_parameters = sum(
+            len(gate.parameters) for gate in self.gates if gate.enabled
+        )
+        return classical_parameters + enabled_gate_parameters
 
     def clone_state_dict(self) -> dict[str, Tensor]:
         """Returns a detached, cloned snapshot of the hybrid model's state.
@@ -1139,16 +1243,23 @@ class CircuitGenome:
         self.hybrid_model = HybridModel(self.encoder, self.torch_model, self.decoder)
 
         with torch.no_grad():
-            parameter_list = self.get_parameters_as_list()
             # initialize the torch parameters
             # and of course the weight name is different
             if self.target == "pennylane":
+                # PennyLane's TorchLayer is sized to every gate's parameters and
+                # simply never reads the slots of disabled/dropped gates, so it
+                # takes the full list.
                 self.hybrid_model.quantum_layer.weights.copy_(
-                    torch.tensor(parameter_list)
+                    torch.tensor(self.get_parameters_as_list())
                 )
             else:
+                # The qiskit weight vector only covers the gates actually added
+                # to the circuit (see generate_qiskit_circuit), so copy the
+                # matching active parameters -- using the full list here would
+                # mismatch the (shorter) weight tensor for any genome with a
+                # disabled or dropped gate.
                 self.hybrid_model.quantum_layer.weight.copy_(
-                    torch.tensor(parameter_list)
+                    torch.tensor(self.get_active_parameters_as_list())
                 )
 
     def forward(
@@ -1375,26 +1486,41 @@ class CircuitGenome:
         # make sure we apply the gates in the correct ordering by depth
         self.sort_gates()
 
-        # set up the qiskit weights ParameterVector
-        parameter_list = self.get_parameters_as_list()
+        # Only the gates actually added to the circuit get a trainable weight.
+        # qiskit's SamplerQNN requires the declared weight parameters to match
+        # the circuit's free parameters exactly, so disabled/dropped gates --
+        # which are never added below -- must NOT reserve slots in the weight
+        # vector. (PennyLane tolerates unused weight slots; qiskit raises
+        # "Number of circuit parameters (N) does not match ...". Sizing over
+        # self.gates here crashed every genome with a disabled parametric gate,
+        # which is nearly all evolved genomes.) Structural enable/disable is
+        # controlled by evolution; dropout is temporary and only affects this
+        # forward pass.
+        active_gates = [
+            gate
+            for gate in self.gates
+            if gate.enabled and not self.is_gate_dropped(gate)
+        ]
 
         # set up the weight vector used for tracking and training qiskit
-        # gate weights
-        self.weight_vector = ParameterVector("weights", length=len(parameter_list))
+        # gate weights -- one slot per active gate parameter, contiguous.
+        n_weights = sum(len(gate.parameters) for gate in active_gates)
+        self.weight_vector = ParameterVector("weights", length=n_weights)
 
         offset = 0
-        for gate in self.gates:
-            # set each gate and its parameters using the weight vector
-            # Structural enable/disable is controlled by evolution.
-            # Dropout is temporary and only affects this forward pass.
-            if gate.enabled and not self.is_gate_dropped(gate):
-                gate.add_to_qiskit_circuit(
-                    register_dict, circuit, self.weight_vector, offset
-                )
+        for gate in active_gates:
+            gate.add_to_qiskit_circuit(
+                register_dict, circuit, self.weight_vector, offset
+            )
             offset += len(gate.parameters)
 
+        # qiskit indexes the probability vector little-endian (classical bit 0 is
+        # the least-significant bit), the opposite of pennylane's big-endian
+        # qml.probs. This is a deliberate, backend-native convention that the
+        # teacher circuits rely on (see test_teacher_circuits), so it is kept
+        # as-is here. CircuitGenome.retarget reconciles the two orderings when a
+        # genome is moved between backends, by reversing its output-qubit order.
         for output_index, input_index in enumerate(self.output_indexes):
-            # print(f"measuring quantum_register[{input_index}] to classical_register[{output_index}]")
             circuit.measure(
                 quantum_registers[input_index], classical_register[output_index]
             )

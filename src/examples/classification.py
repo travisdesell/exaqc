@@ -16,7 +16,7 @@ from src.circuits.encoder import initialize_encoder
 from src.circuits.gate_specifications import GateSpecifications
 from src.datasets.classification_loaders import CLASSIFICATION_DATASETS
 from src.evolution.exaqc import EXAQC
-from src.evolution.master_worker import run_evolution
+from src.evolution.master_worker import abort_job_on_uncaught_exception, run_evolution
 from src.evolution.population_strategy import PopulationStrategy
 from src.objectives.classification_objective import (
     ClassificationObjective,
@@ -224,7 +224,15 @@ def load_encoder_config(
 
 
 def main() -> None:
-    """Runs a classification experiment."""
+    """Runs a classification experiment.
+
+    Returns:
+        None. Writes the run's outputs under ``--out_dir``.
+    """
+
+    # An error on one MPI rank must end the job, not leave the others waiting.
+    abort_job_on_uncaught_exception()
+
     parser = build_parser()
     args = parser.parse_args()
 

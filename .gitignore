@@ -1,4 +1,5 @@
 # Byte-compiled / optimized / DLL files
+.DS_Store
 __pycache__/
 *.py[codz]
 *$py.class
@@ -210,7 +211,6 @@ __marimo__/
 # Results
 plots/
 artifacts/
-exaqc_runs/
 outs/
 outputs/
 logs/
@@ -221,4 +221,6 @@ notes/
 exaqc_runs/
 
 
-*.DS_Store
+# Credentials / secrets -- never commit these
+*qiskit-credentials*
+*.credentials

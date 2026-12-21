@@ -67,6 +67,7 @@ def load_genome(
     json_path: str | None = None,
     archive: str | None = None,
     genome_number: int | None = None,
+    target: str | None = None,
 ) -> CircuitGenome:
     """Loads and initializes a saved circuit genome.
 
@@ -77,20 +78,31 @@ def load_genome(
         archive: A run's ``genomes.sqlar`` archive, or the run directory holding
             it.
         genome_number: The genome to load from ``archive``.
+        target: Backend to rebuild the circuit on -- ``"qiskit"`` or
+            ``"pennylane"``. ``None`` (the default) keeps the genome's own
+            recorded target. Switching backends renames gate parameters but
+            leaves the trained weights unchanged, so the rebuilt policy is
+            numerically equivalent (see :meth:`CircuitGenome.retarget`); this is
+            how a pennylane-evolved genome is run on the qiskit backend toward
+            real hardware.
 
     Returns:
         The reconstructed :class:`CircuitGenome` with its ``hybrid_model``
         already initialized (ready for ``genome.forward``).
 
     Raises:
-        ValueError: If the source is not given correctly or the archive holds no
-            such genome (see :func:`~src.utils.genome_archive.load_genome_dict`).
+        ValueError: If the source is not given correctly, the archive holds no
+            such genome (see :func:`~src.utils.genome_archive.load_genome_dict`),
+            or ``target`` is not a known backend.
         OSError: If the file or archive cannot be read.
     """
 
     serialized = load_genome_dict(json_path, archive, genome_number)
 
     genome = CircuitGenome.from_dict(serialized)
+    if target is not None and target != genome.target:
+        logger.info(f"retargeting genome from '{genome.target}' to '{target}'")
+        genome.retarget(target)
     genome.initialize_model()
     return genome
 
@@ -378,6 +390,15 @@ def main() -> None:
         default=None,
         help="Environment to evaluate in (default: auto-detected from the genome).",
     )
+    parser.add_argument(
+        "--target",
+        choices=["pennylane", "qiskit"],
+        default=None,
+        help="Quantum backend to rebuild the circuit on (default: the genome's "
+        "own recorded target). Switching renames gate parameters but keeps the "
+        "trained weights, so the policy is numerically equivalent; use "
+        "'qiskit' to run a pennylane-evolved genome on the qiskit backend.",
+    )
     parser.add_argument("--episodes", type=int, default=3, help="Episodes to play.")
     parser.add_argument(
         "--eval_policy",
@@ -425,9 +446,7 @@ def main() -> None:
 
     try:
         genome = load_genome(
-            args.genome_json,
-            args.archive,
-            args.genome_number,
+            args.genome_json, args.archive, args.genome_number, target=args.target
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
