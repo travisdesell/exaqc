@@ -19,6 +19,10 @@ import pennylane as qml
 from src.circuits.circuit import CircuitGenome
 from src.circuits.gate import Gate
 from src.circuits.gate_specifications import GateSpecifications
+from src.circuits.pennylane_gate_specifications import (
+    pennylane_gate_specifications,
+)
+from src.circuits.qiskit_gate_specifications import qiskit_gate_specifications
 from src.evolution.innovation import innovation_number_generator
 
 #: Depth of the preparation rotations. Must lie in ``(0, 1)``.
@@ -111,6 +115,41 @@ def reserve_innovations(mapping: dict[str, int]) -> int:
         reserved_max,
     )
     return reserved_max
+
+
+def ry_parameter_name(target: str) -> str:
+    """Returns the RY angle name used by ``target``.
+
+    PennyLane stores the angle as ``phi``. Qiskit stores it as ``theta``.
+    The entangled seed has to use the active backend's name, because gate
+    construction only checks the parameter count.
+
+    Args:
+        target: Quantum backend, ``pennylane`` or ``qiskit``.
+
+    Returns:
+        The single RY parameter name from that backend's specification.
+
+    Raises:
+        ValueError: If ``target`` is unknown, or RY does not declare exactly
+            one parameter.
+    """
+
+    if target == "pennylane":
+        specifications = pennylane_gate_specifications
+    elif target == "qiskit":
+        specifications = qiskit_gate_specifications
+    else:
+        raise ValueError(
+            f"unknown quantum target '{target}'; expected 'pennylane' or 'qiskit'"
+        )
+
+    parameters = list(specifications["ry"].parameters)
+    if len(parameters) != 1:
+        raise ValueError(
+            f"{target} RY must declare exactly one parameter, found {parameters}"
+        )
+    return parameters[0]
 
 
 def require_entangled_gates(gate_specifications: GateSpecifications) -> None:
@@ -258,8 +297,8 @@ def build_entangled_seed(
         A genome holding the preparation and entangling gates.
 
     Raises:
-        ValueError: If there are fewer than 2 wires, or the reference state
-            is not entangled.
+        ValueError: If there are fewer than 2 wires, the reference state
+            is not entangled, or ``target`` is not a known backend.
     """
 
     wires = circuit_wires(input_qubits, output_qubits)
@@ -267,6 +306,7 @@ def build_entangled_seed(
     if not seed_is_entangled(len(wires), edges):
         raise ValueError("entangled initializer produced a non-entangled seed")
 
+    ry_angle_name = ry_parameter_name(target)
     genome = CircuitGenome(
         genome_number=genome_number,
         target=target,
@@ -279,7 +319,7 @@ def build_entangled_seed(
                 depth=_RY_DEPTH,
                 method_name="ry",
                 qubits=[wire],
-                parameters={"phi": _PREPARATION_ANGLE},
+                parameters={ry_angle_name: _PREPARATION_ANGLE},
                 innovation_number=innovation_map[f"ry:{index}"],
                 target=target,
             )

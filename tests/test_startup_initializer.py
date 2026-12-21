@@ -10,9 +10,11 @@ from collections.abc import Callable
 import pytest
 
 from src.circuits.circuit import CircuitGenome
+from src.circuits.gate_specifications import GateSpecifications
 from src.circuits.pennylane_gate_specifications import (
     pennylane_gate_specifications,
 )
+from src.circuits.qiskit_gate_specifications import qiskit_gate_specifications
 from src.evolution.initializer import (
     build_entangled_seed,
     circuit_wires,
@@ -20,8 +22,10 @@ from src.evolution.initializer import (
     require_entangled_gates,
     reserved_innovation_map,
     reserved_innovation_max,
+    ry_parameter_name,
     seed_is_entangled,
 )
+from src.evolution.mutation import mutate_all_weights
 from src.evolution.innovation import innovation_number_generator
 from src.evolution.exaqc import EXAQC
 from src.circuits.decoder import initialize_decoder
@@ -136,6 +140,61 @@ def test_entangled_seed_shares_homologous_innovation_ids() -> None:
     assert first.has_same_gates(second)
     assert first.metadata["seed_edges"] == second.metadata["seed_edges"]
     assert seed_is_entangled(2, [(0, 1)])
+
+
+def _entangled_seed(target: str) -> CircuitGenome:
+    """Builds a 2-wire entangled seed for ``target``.
+
+    Args:
+        target: Quantum backend, ``pennylane`` or ``qiskit``.
+
+    Returns:
+        The graph-state seed.
+    """
+
+    wires = circuit_wires([("input", 0), ("input", 1)], [("input", 0), ("input", 1)])
+    return build_entangled_seed(
+        genome_number=1,
+        target=target,
+        input_qubits=[("input", 0), ("input", 1)],
+        output_qubits=[("input", 0), ("input", 1)],
+        innovation_map=reserved_innovation_map(wires),
+        rng=random.Random(0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "specifications"),
+    [
+        ("pennylane", pennylane_gate_specifications),
+        ("qiskit", qiskit_gate_specifications),
+    ],
+)
+def test_entangled_seed_uses_the_backend_ry_parameter_name(
+    target: str, specifications: GateSpecifications
+) -> None:
+    """RY angles use the active backend's parameter name.
+
+    Args:
+        target: Quantum backend under test.
+        specifications: Gate set for ``target``.
+    """
+
+    expected = list(specifications["ry"].parameters)
+    seed = _entangled_seed(target)
+    ry_gates = [gate for gate in seed.gates if gate.method_name == "ry"]
+    assert expected == [ry_parameter_name(target)]
+    assert ry_gates
+    for gate in ry_gates:
+        assert list(gate.parameters) == expected
+        assert gate.parameters[expected[0]] == pytest.approx(1.5707963267948966)
+
+    seed.hyperparameters = {
+        "quantum_input_mode": "ry",
+        "quantum_output_mode": "probs",
+    }
+    seed.initialize_model()
+    assert mutate_all_weights(seed)
 
 
 def test_reserved_ids_are_not_reused_by_later_gates() -> None:
