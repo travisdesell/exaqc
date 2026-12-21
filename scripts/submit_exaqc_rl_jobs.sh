@@ -59,6 +59,11 @@
 #                    name, so give each combination its own tag:
 #                      EPISODES=0 NUMBER_GENOMES=200000 EVAL_SEED=1000 \
 #                          sh scripts/submit_exaqc_rl_jobs.sh 1 5 inherit_fixedeval walker2d 6 6 fully_connected
+#   INITIALIZER      startup circuit: empty (default) or entangled
+#   STARTUP_MUTATION_STRATEGY
+#                    mutation-count distribution used only during
+#                    initialization, as one quoted value such as
+#                    "uniform 2 5". Unset keeps --mutation_strategy
 #   USE_ONLY         the gates the search may use, passed to --use_only as
 #                    space-separated gate method names (default
 #                    "rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz").

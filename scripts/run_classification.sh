@@ -93,6 +93,13 @@ NUMBER_GENOMES=${NUMBER_GENOMES:-1000}
 #: The gates the search may use, as one quoted, space-separated value.
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
 
+#: Startup circuit: empty or entangled.
+INITIALIZER=${INITIALIZER:-empty}
+
+#: Optional startup-only mutation strategy, as one quoted value such as
+#: "uniform 2 5". Unset keeps --mutation_strategy during initialization.
+STARTUP_MUTATION_STRATEGY=${STARTUP_MUTATION_STRATEGY:-}
+
 #: Optional label appended to the output directory as _${TAG}, so runs that
 #: differ only in settings the directory name does not show stay apart. Letters,
 #: digits, - and _ only; unset adds nothing.
@@ -246,6 +253,19 @@ fi
 OUT_DIR=${OUT_DIR:-$DEFAULT_OUT_DIR}
 OUT_DIR=${OUT_DIR%/}${TAG:+_$TAG}
 
+case "$INITIALIZER" in
+    empty | entangled) ;;
+    *) die "INITIALIZER must be empty or entangled, but found: $INITIALIZER" ;;
+esac
+
+STARTUP_MUTATION_ARGUMENTS=()
+if [ -n "$STARTUP_MUTATION_STRATEGY" ]; then
+    read -r -a STARTUP_MUTATION_TOKENS <<<"$STARTUP_MUTATION_STRATEGY"
+    STARTUP_MUTATION_ARGUMENTS=(
+        --startup_mutation_strategy "${STARTUP_MUTATION_TOKENS[@]}"
+    )
+fi
+
 read -r -a MPIEXEC_ARGUMENTS <<<"$MPIEXEC_ARGS"
 
 # Running under `-m mpi4py` makes an uncaught exception on any rank abort the
@@ -266,6 +286,8 @@ COMMAND=(
     --improvement_cutoff "$IMPROVEMENT_CUTOFF"
     --batch_size "$BATCH_SIZE"
     --mutation_strategy uniform 1 3
+    --initializer "$INITIALIZER"
+    ${STARTUP_MUTATION_ARGUMENTS[@]+"${STARTUP_MUTATION_ARGUMENTS[@]}"}
     --parent_strategy uniform 2 5
     --binary_crossover_rate 0.0
     --n_ary_crossover_rate 0.2

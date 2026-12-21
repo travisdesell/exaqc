@@ -92,6 +92,13 @@ EVAL_SEED=${EVAL_SEED-50}
 #: The gates the search may use, as one quoted, space-separated value.
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
 
+#: Startup circuit: empty or entangled.
+INITIALIZER=${INITIALIZER:-empty}
+
+#: Optional startup-only mutation strategy, as one quoted value such as
+#: "uniform 2 5". Unset keeps --mutation_strategy during initialization.
+STARTUP_MUTATION_STRATEGY=${STARTUP_MUTATION_STRATEGY:-}
+
 #: Optional label appended to the output directory as _${TAG}, so runs that
 #: differ only in settings the directory name does not show stay apart. Letters,
 #: digits, - and _ only; unset adds nothing.
@@ -190,6 +197,19 @@ case "$USE_ONLY" in
 esac
 read -r -a USE_ONLY_GATES <<<"$USE_ONLY"
 
+case "$INITIALIZER" in
+    empty | entangled) ;;
+    *) die "INITIALIZER must be empty or entangled, but found: $INITIALIZER" ;;
+esac
+
+STARTUP_MUTATION_ARGUMENTS=()
+if [ -n "$STARTUP_MUTATION_STRATEGY" ]; then
+    read -r -a STARTUP_MUTATION_TOKENS <<<"$STARTUP_MUTATION_STRATEGY"
+    STARTUP_MUTATION_ARGUMENTS=(
+        --startup_mutation_strategy "${STARTUP_MUTATION_TOKENS[@]}"
+    )
+fi
+
 case "$TAG" in
     *[!A-Za-z0-9_-]*) die "TAG must contain only letters, digits, '-' and '_', but found: $TAG" ;;
 esac
@@ -277,6 +297,8 @@ COMMAND=(
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"
     --mutation_strategy uniform 1 3
+    --initializer "$INITIALIZER"
+    ${STARTUP_MUTATION_ARGUMENTS[@]+"${STARTUP_MUTATION_ARGUMENTS[@]}"}
     --parent_strategy uniform 2 5
     -qim "$QIM"
     -qom "$QOM"

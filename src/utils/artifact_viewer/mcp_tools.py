@@ -2084,7 +2084,8 @@ class DashboardTools:
                     "runs started since it was recorded also hold operator_selection: "
                     "mutation_weights (relative integer weights), crossover_rates "
                     "(fraction of post-initialization children per crossover), "
-                    "mutation_strategy and parent_strategy"
+                    "mutation_strategy, startup_mutation_strategy, initializer "
+                    "and parent_strategy"
                 ),
                 "note": (
                     "Fitness keys are read with json_extract(fitness, '$.loss'); "

@@ -61,6 +61,8 @@ _SETTING_VARIABLES: tuple[str, ...] = (
     "NUMBER_GENOMES",
     "EVAL_SEED",
     "USE_ONLY",
+    "INITIALIZER",
+    "STARTUP_MUTATION_STRATEGY",
     "N_ISLANDS",
     "MAX_ISLAND_SIZE",
     "TIME_LIMIT",

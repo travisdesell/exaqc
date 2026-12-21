@@ -29,6 +29,13 @@ from src.evolution.mutation import (
     qubit_swap,
 )
 from src.evolution.objective import Objective, evaluate_genome
+from src.evolution.initializer import (
+    build_entangled_seed,
+    circuit_wires,
+    require_entangled_gates,
+    reserve_innovations,
+    reserved_innovation_map,
+)
 from src.evolution.population_strategy import PopulationStrategy
 from src.utils.genome_archive import GenomeArchive
 from src.utils.phase_timer import PhaseTimer
@@ -73,8 +80,9 @@ class EXAQC:
             None. Mutates ``parser`` by adding ``--mutation_strategy``/``-ms``,
             ``--parent_strategy``/``-ps``, ``--binary_crossover_rate``,
             ``--n_ary_crossover_rate``, ``--exponential_crossover_rate``,
-            ``--number_genomes`` and ``--timing_report_every``. Where the run's
-            outputs are written
+            ``--number_genomes``, ``--timing_report_every``,
+            ``--initializer`` and ``--startup_mutation_strategy``. Where the
+            run's outputs are written
             (``--out_dir``, ``--shared_file_system``) is added by
             :meth:`GenomeArchive.initialize_parser`.
         """
@@ -145,6 +153,31 @@ class EXAQC:
             ),
         )
 
+        parser.add_argument(
+            "--initializer",
+            choices=("empty", "entangled"),
+            default="empty",
+            help=(
+                "Circuit used to start initialization. 'empty' mutates one empty "
+                "seed, which is the historical default. 'entangled' builds a "
+                "graph-state seed on every configured wire."
+            ),
+        )
+
+        parser.add_argument(
+            "--startup_mutation_strategy",
+            type=str,
+            nargs="+",
+            default=None,
+            help=(
+                "Mutation-count distribution used only while the population is "
+                "initializing. Same format as --mutation_strategy, except "
+                "'uniform <min> <max>' may use min 0 so an entangled seed can "
+                "be evaluated with no startup mutations. When omitted, "
+                "initialization uses --mutation_strategy."
+            ),
+        )
+
     def __init__(
         self,
         gate_specifications: GateSpecifications,
@@ -166,6 +199,8 @@ class EXAQC:
         task_target: str | None = None,
         archive: GenomeArchive | None = None,
         restarting: bool = False,
+        initializer: str = "empty",
+        startup_mutation_strategy: list[str] | None = None,
     ) -> None:
         """
         Creates an instance of Evolutionary Exploration of Augmenting Quantum Circuits given a
@@ -226,6 +261,12 @@ class EXAQC:
                 holds (see :mod:`src.utils.restart`). A restart leaves what
                 that run recorded about itself -- its command line, start time
                 and configuration -- as it is, and records itself separately.
+            initializer: ``"empty"`` mutates one empty seed during
+                initialization. ``"entangled"`` builds a graph-state seed on
+                every configured wire.
+            startup_mutation_strategy: mutation-count distribution used only
+                while the population is initializing. ``None`` uses
+                ``mutation_strategy``. ``uniform`` may use min 0.
 
         Returns:
             None. Sets the search's configuration and state, including
@@ -264,8 +305,31 @@ class EXAQC:
         # ones we currently support
         self.validate_mutation_strategy(mutation_strategy)
         self.validate_parent_strategy(parent_strategy)
+        if initializer not in ("empty", "entangled"):
+            logger.error(
+                "initializer must be 'empty' or 'entangled', but value "
+                f"provided was {initializer}"
+            )
+            exit(1)
+        if startup_mutation_strategy is None:
+            startup_mutation_strategy = list(mutation_strategy)
+        self.validate_mutation_strategy(startup_mutation_strategy, allow_zero=True)
+        if (
+            initializer == "empty"
+            and self._strategy_minimum(startup_mutation_strategy) < 1
+        ):
+            logger.error("the empty initializer requires at least one startup mutation")
+            exit(1)
+        if initializer == "entangled":
+            try:
+                require_entangled_gates(gate_specifications)
+            except ValueError as error:
+                logger.error(str(error))
+                exit(1)
 
         self.mutation_strategy = mutation_strategy
+        self.startup_mutation_strategy = startup_mutation_strategy
+        self.initializer = initializer
         self.parent_strategy = parent_strategy
 
         self.binary_crossover_rate = binary_crossover_rate
@@ -306,6 +370,18 @@ class EXAQC:
 
         logger.info(f"input qubits: {self.input_qubits}")
         logger.info(f"output qubits: {self.output_qubits}")
+
+        self.seed_wires = circuit_wires(self.input_qubits, self.output_qubits)
+        self.seed_innovation_map: dict[str, int] = {}
+        self.reserved_innovation_max = 0
+        if self.initializer == "entangled":
+            if len(self.seed_wires) < 2:
+                logger.error(
+                    "the entangled initializer requires at least 2 circuit wires"
+                )
+                exit(1)
+            self.seed_innovation_map = reserved_innovation_map(self.seed_wires)
+            self.reserved_innovation_max = reserve_innovations(self.seed_innovation_map)
 
         logger.info("Starting EXAQC with the following allowed gates:")
         for gate in sorted(
@@ -348,6 +424,9 @@ class EXAQC:
                         "exponential_crossover": self.exponential_crossover_rate,
                     },
                     "mutation_strategy": list(self.mutation_strategy),
+                    "startup_mutation_strategy": list(self.startup_mutation_strategy),
+                    "initializer": self.initializer,
+                    "reserved_innovation_max": self.reserved_innovation_max,
                     "parent_strategy": list(self.parent_strategy),
                 },
                 # whatever the population strategy records about itself, such as
@@ -365,12 +444,22 @@ class EXAQC:
                 species=None,
             )
 
-    def validate_mutation_strategy(self, mutation_strategy: list[str]):
-        """
-        Validates that the mutation count strategy provided on the command line is
-        correctly formatted and specifies. Will report an error and quit if not.
+    def validate_mutation_strategy(
+        self, mutation_strategy: list[str], allow_zero: bool = False
+    ) -> None:
+        """Validates a mutation-count strategy and exits if it is malformed.
+
+        Args:
+            mutation_strategy: Strategy tokens from the command line.
+            allow_zero: When ``True``, ``uniform`` may use min 0. Used only
+                for ``--startup_mutation_strategy``.
+
+        Returns:
+            None. Logs an error and exits the process if the strategy is
+            invalid.
         """
 
+        minimum = 0 if allow_zero else 1
         if mutation_strategy[0] == "uniform":
             if len(mutation_strategy) != 3:
                 logger.error(
@@ -379,10 +468,13 @@ class EXAQC:
                 )
                 exit(1)
 
-            if not mutation_strategy[1].isdigit() or int(mutation_strategy[1]) < 1:
+            if (
+                not mutation_strategy[1].isdigit()
+                or int(mutation_strategy[1]) < minimum
+            ):
                 logger.error(
-                    "<min> value for uniform strategy must be an int and at least 1, but value "
-                    f"provided was {mutation_strategy[1]}"
+                    "<min> value for uniform strategy must be an int and at least "
+                    f"{minimum}, but value provided was {mutation_strategy[1]}"
                 )
                 exit(1)
 
@@ -489,29 +581,62 @@ class EXAQC:
 
         return hyperparameters
 
-    def get_mutation_count(self) -> int:
+    def _strategy_minimum(self, mutation_strategy: list[str]) -> int:
+        """Returns the smallest mutation count a strategy can draw.
+
+        Args:
+            mutation_strategy: Validated strategy tokens.
+
+        Returns:
+            The uniform minimum, or 1 for an exponential strategy.
         """
-        Given the provided mutation strategy this will determine how many mutations
-        to perform for the current time mutation was selected.
+
+        if mutation_strategy[0] == "uniform":
+            return int(mutation_strategy[1])
+        return 1
+
+    def _draw_mutation_count(self, mutation_strategy: list[str]) -> int:
+        """Draws one mutation count from a validated strategy.
+
+        Args:
+            mutation_strategy: Strategy tokens.
+
+        Returns:
+            How many mutations to apply.
+        """
+
+        if mutation_strategy[0] == "uniform":
+            min_value = int(mutation_strategy[1])
+            max_value = int(mutation_strategy[2])
+            # inclusive of both endpoints: 'uniform 1 3' -> {1, 2, 3},
+            # 'uniform 5 5' -> {5}, 'uniform 0 0' -> {0}.
+            n_mutations = random.choice(range(min_value, max_value + 1))
+            logger.info(f"uniform mutation count generated: {n_mutations}")
+            return n_mutations
+
+        scale = float(mutation_strategy[1])
+        n_mutations = min(round(np.random.exponential(scale=scale)) + 1, 10)
+        logger.info(f"exponential mutation count generated: {n_mutations}")
+        return n_mutations
+
+    def get_mutation_count(self) -> int:
+        """Draws how many mutations a post-initialization child receives.
 
         Returns:
             How many mutations to perform for the next child.
         """
 
-        if self.mutation_strategy[0] == "uniform":
-            min_value = int(self.mutation_strategy[1])
-            max_value = int(self.mutation_strategy[2])
-            # inclusive of both endpoints: 'uniform 1 3' -> {1, 2, 3},
-            # 'uniform 5 5' -> {5}.
-            n_mutations = random.choice(range(min_value, max_value + 1))
-            logger.info(f"uniform mutation count generated: {n_mutations}")
-            return n_mutations
+        return self._draw_mutation_count(self.mutation_strategy)
 
-        elif self.mutation_strategy[0] == "exponential":
-            scale = float(self.mutation_strategy[1])
-            n_mutations = min(round(np.random.exponential(scale=scale)) + 1, 10)
-            logger.info(f"exponential mutation count generated: {n_mutations}")
-            return n_mutations
+    def get_startup_mutation_count(self) -> int:
+        """Draws how many mutations an initialization child receives.
+
+        Returns:
+            How many startup mutations to apply. May be 0 for an entangled
+            seed evaluated without startup mutations.
+        """
+
+        return self._draw_mutation_count(self.startup_mutation_strategy)
 
     def get_parent_count(self) -> int:
         """
@@ -658,6 +783,27 @@ class EXAQC:
 
         return child
 
+    def _startup_parent(self) -> CircuitGenome:
+        """Builds the parent used for one initialization child.
+
+        Returns:
+            The empty seed genome, or a newly generated entangled seed whose
+            parent link points at the unevaluated stub seed.
+        """
+
+        if self.initializer == "empty":
+            return self.initial_genome
+
+        seed = build_entangled_seed(
+            genome_number=self.initial_genome.genome_number,
+            target=self.target,
+            input_qubits=self.input_qubits,
+            output_qubits=self.output_qubits,
+            innovation_map=self.seed_innovation_map,
+        )
+        seed.hyperparameters = self.initial_genome.hyperparameters.copy()
+        return seed
+
     def generate_genome(
         self,
         binary_crossover_rate: float | None = None,
@@ -694,7 +840,7 @@ class EXAQC:
         if self.population.is_initializing():
             # still need to populate the initial population
 
-            mutation_count = self.get_mutation_count()
+            mutation_count = self.get_startup_mutation_count()
 
             # keep retrying until we have a valid child
             child = None
@@ -702,8 +848,24 @@ class EXAQC:
             while not valid:
                 # Breeding mode for the archive/dashboard: init children are
                 # mutated from the unevaluated seed (same field crossover paths use).
-                metadata = {"crossover_type": "mutation"}
-                child = self.mutate(self.initial_genome, metadata, mutation_count)
+                metadata = {
+                    "crossover_type": "mutation",
+                    "initializer": self.initializer,
+                    "startup_mutations": mutation_count,
+                }
+                parent = self._startup_parent()
+                if mutation_count == 0:
+                    child = parent.copy(genome_number=None)
+                    child.metadata = metadata
+                    child.metadata["parent_genomes"] = [parent.genome_number]
+                    child.metadata["generated_by"] = []
+                else:
+                    child = self.mutate(parent, metadata, mutation_count)
+                child.metadata["initializer"] = self.initializer
+                child.metadata["startup_mutations"] = mutation_count
+                if "seed_edges" in parent.metadata:
+                    child.metadata["seed_edges"] = parent.metadata["seed_edges"]
+                    child.metadata["seed_wires"] = parent.metadata["seed_wires"]
 
                 valid = child.is_valid()
                 if not valid:

@@ -356,7 +356,10 @@ def restart_arguments(
 
     The archive is authoritative, so the search continues exactly as configured;
     only :data:`OVERRIDABLE_ARGUMENTS` are taken from this invocation, and any
-    argument new since the run started keeps the value given here.
+    argument new since the run started keeps the value given here. An archive
+    with no ``initializer`` is continued as ``empty``, and one with no
+    ``startup_mutation_strategy`` keeps using ``mutation_strategy`` during
+    initialization.
 
     Args:
         state: The stopped run's state.
@@ -380,6 +383,13 @@ def restart_arguments(
         and "population_cutoff" not in values
     ):
         values["population_cutoff"] = values["max_population_size"]
+    # Archives written before the startup flags existed mutated one empty seed
+    # with --mutation_strategy. A later default, or a flag on this command,
+    # must not change that run's initialization.
+    if "initializer" not in values:
+        values["initializer"] = "empty"
+    if "startup_mutation_strategy" not in values:
+        values["startup_mutation_strategy"] = None
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:
@@ -565,6 +575,7 @@ def resume(
     innovation_number_generator.current_innovation_number = max(
         innovation_number_generator.current_innovation_number,
         state.max_innovation_number,
+        getattr(search, "reserved_innovation_max", 0),
     )
     search.genome_number = max(search.genome_number, state.next_genome_number - 1)
     search.inserted_genomes = state.inserted_genomes

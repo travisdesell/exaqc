@@ -32,7 +32,7 @@
 #   INTER_SPECIES_PARENT_RATE fraction of multi-parent draws that mix species
 #                             (default 0.1, in [0, 1])
 #   EPISODES, IMPROVEMENT_CUTOFF, LOG_EVERY, NUMBER_GENOMES, EVAL_SEED, USE_ONLY,
-#   HEALTHY_REWARD, TIME_LIMIT, DRY_RUN
+#   INITIALIZER, STARTUP_MUTATION_STRATEGY, HEALTHY_REWARD, TIME_LIMIT, DRY_RUN
 #                             forwarded to the job script (see its header)
 #   ARCHIVE_DIR               genome archives
 #                             (default /home/os9660/exaqc/genome_archives);

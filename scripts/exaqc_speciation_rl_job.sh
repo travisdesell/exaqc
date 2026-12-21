@@ -74,6 +74,13 @@ NUMBER_GENOMES=${NUMBER_GENOMES:-10000}
 EVAL_SEED=${EVAL_SEED-1000}
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
 
+#: Startup circuit: empty or entangled.
+INITIALIZER=${INITIALIZER:-empty}
+
+#: Optional startup-only mutation strategy, as one quoted value such as
+#: "uniform 2 5". Unset keeps --mutation_strategy during initialization.
+STARTUP_MUTATION_STRATEGY=${STARTUP_MUTATION_STRATEGY:-}
+
 if [ $# -lt 10 ] || [ $# -gt 11 ]; then
     echo "usage: $0 <env> <input_qubits> <output_qubits> <run_name> <max_population_size> <species_threshold> <w_encoder> <w_circuit> <w_decoder> <circuit_distance> [inter_species_parent_rate]" >&2
     exit 2
@@ -179,6 +186,22 @@ case "$USE_ONLY" in
 esac
 read -r -a USE_ONLY_GATES <<<"$USE_ONLY"
 
+case "$INITIALIZER" in
+    empty | entangled) ;;
+    *)
+        echo "error: INITIALIZER must be empty or entangled, but found: $INITIALIZER" >&2
+        exit 2
+        ;;
+esac
+
+STARTUP_MUTATION_ARGUMENTS=()
+if [ -n "$STARTUP_MUTATION_STRATEGY" ]; then
+    read -r -a STARTUP_MUTATION_TOKENS <<<"$STARTUP_MUTATION_STRATEGY"
+    STARTUP_MUTATION_ARGUMENTS=(
+        --startup_mutation_strategy "${STARTUP_MUTATION_TOKENS[@]}"
+    )
+fi
+
 log "trainer settings accepted: episodes=${EPISODES} cutoff=${IMPROVEMENT_CUTOFF} log_every=${LOG_EVERY} genomes=${NUMBER_GENOMES} gates=${USE_ONLY}"
 
 # --use_only takes any number of values, so another flag must follow it.
@@ -208,6 +231,8 @@ COMMAND=(
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"
     --mutation_strategy uniform 1 3
+    --initializer "$INITIALIZER"
+    ${STARTUP_MUTATION_ARGUMENTS[@]+"${STARTUP_MUTATION_ARGUMENTS[@]}"}
     --parent_strategy uniform 2 5
     -qim u3
     -qom probs

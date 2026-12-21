@@ -179,6 +179,8 @@ scripts of their own (see
 | `CIRCUIT_DISTANCE` | `both` | `--circuit_distance`: `structure`, `weights`, or `both` (`steady_state_speciation` only) |
 | `W_ENCODER` / `W_CIRCUIT` / `W_DECODER` | `1/3` / `1/3` / `1/3` | `--w_encoder` / `--w_circuit` / `--w_decoder` (`steady_state_speciation` only; each `>= 0`, and they must sum to 1 unless `CIRCUIT_DISTANCE` is `structure`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (`steady_state_speciation` only; in `[0, 1]`) |
+| `INITIALIZER` | `empty` | `--initializer`: `empty` or `entangled` |
+| `STARTUP_MUTATION_STRATEGY` | unset | `--startup_mutation_strategy`, as one quoted value such as `uniform 2 5`. Unset keeps `--mutation_strategy` during initialization |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only` gates, as one quoted value |
 | `BASE_DIR` | `./exaqc_runs` | Directory the default `OUT_DIR` is created in |
 | `OUT_DIR` | `<BASE_DIR>/<dataset, teacher or env>_<topology>_i<n_islands>`, `..._steady_state_p<max_population_size>`, or `..._speciation_p<max_population_size>_t<species_threshold>` | `--out_dir` |
@@ -199,9 +201,15 @@ and the strategies controlling how children are produced.
 
 ### How the search works
 
-Until its population(s) are full, EXAQC generates new genomes by mutating an initial empty
-seed genome. After that, each new child is produced by either crossover or mutation, chosen
-by the mutation and crossover rates:
+Until its population(s) are full, EXAQC generates new genomes from a startup
+circuit. The default `--initializer empty` mutates one empty seed. `--initializer
+entangled` builds a graph-state seed on every configured wire: `RY(π/2)` on each
+wire, then `CZ` along a random spanning tree. Homologous seed gates share
+innovation IDs, and `CZ(a, b)` shares an ID with `CZ(b, a)`. Startup mutations
+use `--startup_mutation_strategy` when that flag is given, and otherwise use
+`--mutation_strategy`. After initialization, each new child is produced by
+either crossover or mutation, chosen by the mutation and crossover rates, and
+mutations use `--mutation_strategy`:
 
 | Operator | Selected with | What it does |
 |---|---|---|
@@ -265,7 +273,9 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 
 | Argument | Default | Description |
 |---|---|---|
-| `--mutation_strategy`, `-ms` | *required* | How many mutations each child gets: `uniform <min> <max>` (integers, min ≥ 1) or `exponential <scale>` |
+| `--mutation_strategy`, `-ms` | *required* | How many mutations each child gets after initialization: `uniform <min> <max>` (integers, min ≥ 1) or `exponential <scale>` |
+| `--startup_mutation_strategy` | `None` | Mutation-count distribution used only during initialization. Same format as `--mutation_strategy`, except `uniform` may use min 0. When omitted, initialization uses `--mutation_strategy` |
+| `--initializer` | `empty` | Startup circuit: `empty` mutates one empty seed; `entangled` builds a graph-state seed on every configured wire |
 | `--parent_strategy`, `-ps` | *required* | How many parents an n-ary crossover uses: `uniform <min> <max>` (integers, min ≥ 2) or `exponential <scale>` |
 | `--binary_crossover_rate` | `0.0` | Fraction of children made by two-parent crossover |
 | `--n_ary_crossover_rate` | `0.2` | Fraction of children made by multi-parent crossover |
@@ -1247,6 +1257,8 @@ W_ENCODER=0.2 W_CIRCUIT=0.6 W_DECODER=0.2 CIRCUIT_DISTANCE=both sh scripts/submi
 | `NUMBER_GENOMES` | `10000` | `--number_genomes` |
 | `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
+| `INITIALIZER` | `empty` | `--initializer`: `empty` or `entangled` |
+| `STARTUP_MUTATION_STRATEGY` | unset | `--startup_mutation_strategy`, as one quoted value such as `uniform 2 5`. Unset keeps `--mutation_strategy` during initialization |
 | `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
 | `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
 | `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
