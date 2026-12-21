@@ -83,8 +83,10 @@ def test_train_with_no_trainable_parameters_only_evaluates(target: str) -> None:
 def test_trainable_parameters_leave_out_disabled_gates(target: str) -> None:
     """Only enabled gates' parameters count towards what a genome trains.
 
-    Disabled gates keep their entries in the quantum weight vector but are
-    skipped in the forward pass, so their parameters are never trained.
+    Disabled gates are skipped in the forward pass, so their parameters are never
+    trained (pennylane keeps an unused slot for them in the weight vector; qiskit
+    leaves them out of it entirely). Either way ``count_trainable_parameters``
+    counts only the enabled gates.
 
     Args:
         target: Either ``"pennylane"`` or ``"qiskit"``.
@@ -117,31 +119,17 @@ def test_trainable_parameters_leave_out_disabled_gates(target: str) -> None:
     assert genome.count_trainable_parameters() == 0
 
 
-@pytest.mark.parametrize(
-    "target",
-    [
-        "pennylane",
-        pytest.param(
-            "qiskit",
-            marks=pytest.mark.xfail(
-                raises=ValueError,
-                strict=True,
-                reason=(
-                    "generate_qiskit_circuit leaves disabled gates' weights out of the "
-                    "circuit but still passes the full weight vector to SamplerQNN, so a "
-                    "qiskit genome with a disabled parameterized gate cannot be built"
-                ),
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("target", TARGETS)
 def test_a_genome_whose_parameterized_gates_are_all_disabled_is_only_evaluated(
     target: str,
 ) -> None:
     """With every parameterized gate disabled nothing is trained, and zero is recorded.
 
     Their parameters are never connected to the loss, so training would fail in
-    ``backward()``; the trainer evaluates the genome instead.
+    ``backward()``; the trainer evaluates the genome instead. This now holds on
+    the qiskit target too: ``generate_qiskit_circuit`` sizes the weight vector to
+    only the gates it actually adds, so a genome with a disabled parameterized
+    gate builds and evaluates instead of raising at ``SamplerQNN`` construction.
 
     Args:
         target: Either ``"pennylane"`` or ``"qiskit"``.
