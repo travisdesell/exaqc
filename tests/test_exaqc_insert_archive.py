@@ -113,7 +113,8 @@ class FakeGenome:
         """Returns each innovation as a parameter-free presence marker.
 
         Returns:
-            ``None`` for every innovation, so the weights vector is presence bits.
+            ``None`` for every innovation. Parameter-free gates count only in
+            the structure vector.
         """
 
         return {

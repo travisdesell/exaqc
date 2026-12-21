@@ -130,8 +130,8 @@ class SteadyStateSpeciation(PopulationStrategy):
                 "Circuit vector inside the Euclidean distance. 'structure' is "
                 "presence bits only and ignores the encoder and decoder "
                 "weights. 'weights' compares angles on each parameter's period "
-                "and a presence bit for each parameter-free gate. 'both' "
-                "combines those two vectors."
+                "and ignores parameter-free gates. 'both' combines those two "
+                "vectors, so a parameter-free gate counts only in structure."
             ),
         )
         parser.add_argument(

@@ -196,8 +196,8 @@ def _pennylane_gate(
     )
 
 
-def test_euclidean_example_counts_a_cnot_in_both_vectors() -> None:
-    """Shared RX angles and a one-sided CNOT match the Euclidean distances."""
+def test_euclidean_example_counts_a_cnot_only_in_structure() -> None:
+    """A one-sided CNOT counts in structure and both, and not in weights."""
 
     left = _circuit(
         _pennylane_gate("rx", 1, {"phi": 0.2}, 0.2),
@@ -205,13 +205,26 @@ def test_euclidean_example_counts_a_cnot_in_both_vectors() -> None:
     )
     right = _circuit(_pennylane_gate("rx", 1, {"phi": 0.5}, 0.2))
     assert euclidean_distance(left, right, "structure") == pytest.approx(1.0)
-    weights = math.sqrt(1.0 + 0.3**2)
     assert euclidean_distance(
         left, right, "weights", w_encoder=0.0, w_circuit=1.0, w_decoder=0.0
-    ) == pytest.approx(weights)
+    ) == pytest.approx(0.3)
     assert euclidean_distance(
         left, right, "both", w_encoder=0.0, w_circuit=1.0, w_decoder=0.0
-    ) == pytest.approx(math.sqrt(2.0 + 0.3**2))
+    ) == pytest.approx(math.sqrt(1.0 + 0.3**2))
+
+
+def test_weights_mode_ignores_a_one_sided_parameter_free_gate() -> None:
+    """Weights-only gives circuit distance 0 when only a CX differs."""
+
+    left = _circuit(_pennylane_gate("cx", 4, {}, 0.5))
+    right = _circuit()
+    assert euclidean_distance(
+        left, right, "weights", w_encoder=0.0, w_circuit=1.0, w_decoder=0.0
+    ) == pytest.approx(0.0)
+    assert euclidean_distance(left, right, "structure") == pytest.approx(1.0)
+    assert euclidean_distance(
+        left, right, "both", w_encoder=0.0, w_circuit=1.0, w_decoder=0.0
+    ) == pytest.approx(1.0)
 
 
 def test_euclidean_angle_gap_uses_each_parameters_period() -> None:

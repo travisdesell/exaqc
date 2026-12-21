@@ -10,6 +10,10 @@
 #
 #   sh scripts/submit_exaqc_rl_jobs.sh 1 5 healthy02 walker2d 6 6 2d_mesh 4 5
 #
+# The speciation study uses that same 2d_mesh 4 5 topology with the default
+# 20 islands: each island mates with its grid neighbors. Speciation has no
+# topology; its parent rule is the species rule in the speciation job.
+#
 # The run range is inclusive, so a finished experiment can be extended with more
 # runs later without resubmitting the ones already done.
 #

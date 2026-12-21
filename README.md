@@ -418,10 +418,10 @@ with the three weights summing to 1. `E` and `D` are the trainable encoder and
 decoder parameters. `d_circuit` depends on `--circuit_distance`. `structure`
 compares one `1`/`0` presence bit per enabled innovation and ignores the
 encoder and decoder weights. `weights` compares each angle by the shortest
-step on that parameter's period (a missing side is `0`) and adds a `1`/`0`
-presence bit for each parameter-free gate. `both` is the Euclidean combination
-of those two vectors, so a parameter-free gate enabled on only one genome is
-counted twice. Disabled gates are absent. The default threshold `0.5` was
+step on that parameter's period (a missing side is `0`) and ignores
+parameter-free gates. `both` is the Euclidean combination of those two
+vectors, so a parameter-free gate enabled on only one genome counts only in
+the structure term. Disabled gates are absent. The default threshold `0.5` was
 calibrated for the previous Jaccard distance, not for this formula. An archive
 that recorded `c_s`, `c_q`, or `c_c` cannot be continued.
 A new genome joins the first compatible species (`distance ≤ --species_threshold`)
@@ -1230,9 +1230,12 @@ the speciation jobs: `--algo ppo --learning_rate 0.0005 --rollout_steps 2048
 --eval_seed 1000 --ema_alpha 0.1 --log_every 1 --improvement_cutoff 5
 --train_vs_validation_bias 0.0 -qim u3 -qom probs --mutation_strategy uniform 1 5
 --parent_strategy uniform 2 5`. The default capacity is 20 islands of 15
-genomes, matching the speciation capacity of 300. Jobs use Slurm account
-`examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`, and
-activate `/home/os9660/envs/exaqc`.
+genomes, matching the speciation capacity of 300. The study topology is
+`2d_mesh 4 5`: each island mates with its up, down, left, and right neighbors.
+Extinction clears the single worst island after 100 insertions, then every 200
+insertions. Half of an island's crossover children stay inside that island.
+Jobs use Slurm account `examm-rnn` on partition `tigris`, write under
+`/home/os9660/exaqc`, and activate `/home/os9660/envs/exaqc`.
 
 ```
 sh scripts/submit_exaqc_rl_jobs.sh 1 5 all walker2d 6 6 2d_mesh 4 5
@@ -1242,6 +1245,7 @@ sh scripts/submit_exaqc_rl_jobs.sh 1 5 all walker2d 6 6 2d_mesh 4 5
 |---|---|---|
 | `N_ISLANDS` | `20` | `--n_islands` |
 | `MAX_ISLAND_SIZE` | `15` | `--max_island_size` |
+| topology | required argument | Study value: `2d_mesh 4 5` |
 | `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
 | `LOG_EVERY` | `1` | `--log_every` |

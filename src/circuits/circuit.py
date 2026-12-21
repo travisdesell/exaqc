@@ -509,9 +509,8 @@ class CircuitGenome:
 
         Disabled gates are omitted. When several enabled gates share an
         innovation number, the shallowest is kept. A gate with no parameters
-        is ``None``:
-        the distance treats it as a single presence bit. A parameterized gate
-        is ``(name, value, period)`` in specification order.
+        is ``None``: the structure distance treats it as a single presence bit.
+        A parameterized gate is ``(name, value, period)`` in specification order.
 
         Returns:
             A mapping from innovation number to that gate's coordinates.

@@ -278,6 +278,10 @@ COMMAND=(
     --n_islands "$N_ISLANDS"
     --max_island_size "$MAX_ISLAND_SIZE"
     --islands_to_extinct 1
+    --genomes_before_extinction 100
+    --genomes_for_next_extinction 200
+    --intra_island_crossover_rate 0.5
+    --primary_parent best
     --topology "$@"
 )
 

@@ -148,8 +148,8 @@ def compatible(
     Enabled innovations are ``{1, 2, 3, 100 + mask}``, all parameter-free.
     Different ``mask`` values are not enabled-gate duplicates. Under the
     default ``both`` distance with equal weights the circuit distance is
-    ``2`` and the full distance is ``2/3``, so they join when
-    ``species_threshold >= 2/3``.
+    ``sqrt(2)`` and the full distance is ``sqrt(2)/3``, so they join when
+    ``species_threshold >= sqrt(2)/3``.
 
     Args:
         genome_number: Unique identity.
@@ -202,15 +202,15 @@ def compare(left: MockGenome, right: MockGenome) -> int:
 
 def make_pop(
     max_population_size: int = 10,
-    species_threshold: float = 0.7,
+    species_threshold: float = 0.55,
     inter_species_parent_rate: float = 0.0,
     rng_seed: int = 0,
     **kwargs: object,
 ) -> SteadyStateSpeciation:
     """Builds a speciation strategy for unit tests.
 
-    The default threshold is ``0.7``, above the ``2/3`` distance between two
-    :func:`compatible` genomes and below the distance between disjoint
+    The default threshold is ``0.55``, above the ``sqrt(2)/3`` distance between
+    two :func:`compatible` genomes and below the distance between disjoint
     histories. Production's ``0.5`` is a different cutoff. An omitted
     ``max_species_size`` follows ``max_population_size``. Tests set the cap
     explicitly when it should differ from global capacity.
@@ -321,13 +321,13 @@ def test_assignment_joins_at_exact_threshold() -> None:
     """A genome whose distance equals the threshold joins (non-strict)."""
 
     # Parameter-free gates, both mode, equal weights. One unmatched innovation
-    # is sqrt(2)/3. Two unmatched innovations are 2/3.
-    pop = make_pop(species_threshold=math.sqrt(2.0) / 3.0)
+    # is 1/3. Two unmatched innovations are sqrt(2)/3.
+    pop = make_pop(species_threshold=1.0 / 3.0)
     pop.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop.insert_genome(MockGenome(2, [1, 2, 3], 0.3))
     assert len(pop.species_list) == 1
 
-    pop2 = make_pop(species_threshold=2.0 / 3.0)
+    pop2 = make_pop(species_threshold=math.sqrt(2.0) / 3.0)
     pop2.insert_genome(MockGenome(1, [1, 2], 0.4))
     pop2.insert_genome(MockGenome(2, [1, 3], 0.3))
     assert len(pop2.species_list) == 1
@@ -337,12 +337,12 @@ def test_assignment_is_cyclic_not_shuffled() -> None:
     """Equal-threshold ties prefer species in cyclic order from the cursor."""
 
     # Build two species under a tight threshold, then raise it so a new genome
-    # is within distance 1 of both and must join the first examined.
-    pop = make_pop(species_threshold=0.5, rng_seed=0)
+    # is within distance of both and must join the first examined.
+    pop = make_pop(species_threshold=0.4, rng_seed=0)
     pop.insert_genome(MockGenome(1, [1], 0.5))
     pop.insert_genome(MockGenome(2, [10], 0.5))
     assert len(pop.species_list) == 2
-    pop.species_threshold = 1.0
+    pop.species_threshold = 0.6
     pop.assignment_species = 0
     child = MockGenome(3, [100, 200], 0.4)
     pop.insert_genome(child)

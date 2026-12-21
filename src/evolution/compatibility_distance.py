@@ -2,8 +2,9 @@
 
 Encoder and decoder are separate Euclidean terms. The circuit term is a
 Euclidean comparison of aligned innovation coordinates: a presence bit per
-gate, and, in the weights vector, stored angles compared on each parameter's
-period plus a presence bit for each parameter-free gate.
+gate in the structure vector, and, in the weights vector, stored angles
+compared on each parameter's period. Parameter-free gates do not enter the
+weights vector.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ from collections.abc import Sequence
 from typing import Literal, Protocol
 
 #: One enabled innovation: angle records ``(name, value, period)``, or ``None``
-#: when the gate has no parameters and contributes a presence bit.
+#: when the gate has no parameters. Parameter-free gates count only in the
+#: structure vector.
 CircuitCoordinates = dict[int, list[tuple[str, float, float]] | None]
 
 #: Which circuit vector :func:`euclidean_distance` compares.
@@ -193,12 +195,12 @@ def _absent_gap_squared(
             gate.
 
     Returns:
-        ``1`` for a parameter-free gate. For a parameterized gate, the sum of
+        ``0`` for a parameter-free gate. For a parameterized gate, the sum of
         squared shortest steps from each stored angle to ``0``.
     """
 
     if present is None:
-        return 1.0
+        return 0.0
     total = 0.0
     for _name, value, period in present:
         total += _shortest_gap(value, 0.0, period) ** 2
@@ -217,7 +219,8 @@ def _circuit_squared_gaps(
     Returns:
         ``(structure_squared, weights_squared)``. A gate enabled on both sides
         adds nothing to the structure sum. A parameter-free gate enabled on
-        only one side adds ``1`` to both sums.
+        only one side adds ``1`` to the structure sum and nothing to the
+        weights sum.
 
     Raises:
         ValueError: If the same innovation is parameterized on one genome and
