@@ -73,7 +73,7 @@ W_DECODER=${W_DECODER:-0.3333333333333333}
 INTER_SPECIES_PARENT_RATE=${INTER_SPECIES_PARENT_RATE:-0.1}
 
 #: Training episodes per genome; 0 evaluates inherited weights without training.
-EPISODES=${EPISODES:-220}
+EPISODES=${EPISODES:-20}
 
 #: Episodes without an improved evaluation before training stops early; 0
 #: disables early stopping.
@@ -87,7 +87,7 @@ NUMBER_GENOMES=${NUMBER_GENOMES:-2000}
 
 #: Base seed for every genome's evaluation episodes; set it empty (EVAL_SEED=)
 #: to draw one per genome instead.
-EVAL_SEED=${EVAL_SEED-50}
+EVAL_SEED=${EVAL_SEED-1000}
 
 #: The gates the search may use, as one quoted, space-separated value.
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
@@ -292,7 +292,8 @@ COMMAND=(
     --number_genomes "$NUMBER_GENOMES"
     --entropy_coef 0.015
     --episodes "$EPISODES"
-    --eval_episodes 20
+    --eval_episodes 30
+    --train_vs_validation_bias 0.0
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"

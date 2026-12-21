@@ -57,6 +57,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [classification](#classification)
   - [teacher](#teacher)
   - [reinforcement_learning](#reinforcement_learning)
+    - [Cluster island jobs](#cluster-island-jobs)
     - [Cluster speciation jobs](#cluster-speciation-jobs)
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
@@ -1203,19 +1204,57 @@ lucky episodes rather than ones whose policies evaluate well.
 
 **Script.** [`scripts/run_rl.sh`](./scripts/run_rl.sh) runs a search locally,
 configured by the [shared variables](#local-run-scripts) and these. It is the
-local counterpart to the cluster job script `scripts/exaqc_rl_job.sh`, with the
-same fixed trainer settings: `--algo ppo --learning_rate 0.0005
---rollout_steps 2048 --max_steps 1000 --entropy_coef 0.015 --eval_episodes 20
---ema_alpha 0.1 -ms uniform 1 5 -ps uniform 2 5`.
+local counterpart to the cluster job scripts `scripts/exaqc_rl_job.sh` and
+`scripts/exaqc_speciation_rl_job.sh`, with the same fixed trainer settings:
+`--algo ppo --learning_rate 0.0005 --rollout_steps 2048 --max_steps 1000
+--entropy_coef 0.015 --eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1
+--train_vs_validation_bias 0.0 -ms uniform 1 5 -ps uniform 2 5`.
 
 | Variable | Default | Description |
 |---|---|---|
 | `ENVIRONMENT` | `halfcheetah` | `--env` |
 | `NUMBER_GENOMES` | `2000` | `--number_genomes` |
-| `EPISODES` | `220` | `--episodes`; 0 scores inherited weights without training |
+| `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
 | `LOG_EVERY` | `1` | `--log_every` |
-| `EVAL_SEED` | `50` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+| `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+
+#### Cluster island jobs
+
+[`scripts/submit_exaqc_rl_jobs.sh`](./scripts/submit_exaqc_rl_jobs.sh)
+queues one Slurm job per run of
+[`scripts/exaqc_rl_job.sh`](./scripts/exaqc_rl_job.sh).
+Each job is an `islands` reinforcement-learning search. Trainer defaults match
+the speciation jobs: `--algo ppo --learning_rate 0.0005 --rollout_steps 2048
+--max_steps 1000 --entropy_coef 0.015 --episodes 20 --eval_episodes 30
+--eval_seed 1000 --ema_alpha 0.1 --log_every 1 --improvement_cutoff 5
+--train_vs_validation_bias 0.0 -qim u3 -qom probs --mutation_strategy uniform 1 5
+--parent_strategy uniform 2 5`. The default capacity is 20 islands of 15
+genomes, matching the speciation capacity of 300. Jobs use Slurm account
+`examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`, and
+activate `/home/os9660/envs/exaqc`.
+
+```
+sh scripts/submit_exaqc_rl_jobs.sh 1 5 all walker2d 6 6 2d_mesh 4 5
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `N_ISLANDS` | `20` | `--n_islands` |
+| `MAX_ISLAND_SIZE` | `15` | `--max_island_size` |
+| `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
+| `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
+| `LOG_EVERY` | `1` | `--log_every` |
+| `NUMBER_GENOMES` | `10000` | `--number_genomes` |
+| `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+| `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
+| `INITIALIZER` | `empty` | `--initializer`: `empty` or `entangled` |
+| `STARTUP_MUTATION_STRATEGY` | unset | `--startup_mutation_strategy`, as one quoted value such as `uniform 2 5`. Unset keeps `--mutation_strategy` during initialization |
+| `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
+| `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
+| `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
+| `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
+| `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
 
 #### Cluster speciation jobs
 

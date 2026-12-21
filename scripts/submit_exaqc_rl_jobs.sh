@@ -28,7 +28,7 @@
 # Environment variables:
 #   N_ISLANDS        islands per run (default 20); the 2d_mesh and random
 #                    topologies are validated against it
-#   MAX_ISLAND_SIZE  genomes per island (default 5)
+#   MAX_ISLAND_SIZE  genomes per island (default 15)
 #   HEALTHY_REWARD   per-step upright bonus for the MuJoCo environments that
 #                    have one (hopper, walker2d, ant, humanoid); unset leaves
 #                    each environment's own Gymnasium value. Read by the job
@@ -37,21 +37,21 @@
 #                      HEALTHY_REWARD=0.2 sh scripts/submit_exaqc_rl_jobs.sh ...
 #                    Giving it for an environment with no alive bonus is an
 #                    error rather than ignored, so tag such runs accordingly
-#   EPISODES         training episodes per genome (default 100); 0 evaluates
+#   EPISODES         training episodes per genome (default 20); 0 evaluates
 #                    each genome's inherited weights without training it
 #   IMPROVEMENT_CUTOFF
 #                    episodes without an improved evaluation before a genome's
-#                    training stops early (default 30); 0 disables early stopping
+#                    training stops early (default 5); 0 disables early stopping
 #   LOG_EVERY        evaluate (and log) every this many training episodes
-#                    (default 5); 1 evaluates after every episode. The cutoff is
+#                    (default 1); 1 evaluates after every episode. The cutoff is
 #                    counted in episodes, so it allows
 #                    IMPROVEMENT_CUTOFF / LOG_EVERY evaluations without improvement
 #   NUMBER_GENOMES   genomes each run evaluates (default 10000)
 #   EVAL_SEED        base seed for every genome's evaluation episodes and their
-#                    action sampling; unset (the default) draws one per genome.
-#                    Setting it scores every genome on the same episodes with
-#                    the same sampling noise; training seeds stay random per
-#                    genome either way
+#                    action sampling (default 1000). Set EVAL_SEED= to draw one
+#                    per genome. Setting it scores every genome on the same
+#                    episodes with the same sampling noise; training seeds stay
+#                    random per genome either way
 #
 #                    Like HEALTHY_REWARD, these are read by the job script and
 #                    reach it through sbatch's default environment export, so
@@ -84,15 +84,20 @@
 set -eu
 
 #: Where the job script writes Slurm's stdout/stderr, one pair per job.
-LOG_DIR=/home/tjdvse/logs/exaqc_test
+LOG_DIR=${LOG_DIR:-/home/os9660/exaqc/logs/exaqc_test}
+
+#: Genome archives. Exported so the job writes the same place.
+ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
+export ARCHIVE_DIR
 
 #: Islands per run. The 2d_mesh and random topologies are defined in terms of
 #: this, so it is owned here (rather than in the job script) and passed down:
 #: one value validated and used.
 N_ISLANDS=${N_ISLANDS:-20}
 
-#: Genomes per island.
-MAX_ISLAND_SIZE=${MAX_ISLAND_SIZE:-5}
+#: Genomes per island. Default 15, so 20 islands match the speciation
+#: capacity of 300.
+MAX_ISLAND_SIZE=${MAX_ISLAND_SIZE:-15}
 
 #: The environments src.examples.reinforcement_learning accepts, from the
 #: ENV_IDS mapping in src.objectives.reinforcement_learning_objective. Kept space-delimited for an exact-token match below, so
