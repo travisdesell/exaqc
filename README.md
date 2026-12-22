@@ -424,8 +424,10 @@ vectors, so a parameter-free gate enabled on only one genome counts only in
 the structure term. Disabled gates are absent. The default threshold `0.5` was
 calibrated for the previous Jaccard distance, not for this formula. An archive
 that recorded `c_s`, `c_q`, or `c_c` cannot be continued.
-A new genome joins the first compatible species (`distance ≤ --species_threshold`)
-or starts its own. Before that distance is consulted, speciation applies the
+A new genome joins the species whose representative is closest, provided that
+distance is at most `--species_threshold`. If no representative is within the
+threshold, the genome starts its own species. Equal distances prefer the
+smaller species id. Before that distance is consulted, speciation applies the
 same duplicate rule as steady state and islands: two genomes with the same
 **enabled** innovation IDs compete for one slot (better fitness replaces the
 resident; worse is discarded). Disabled genes do not affect that check. The
@@ -439,8 +441,8 @@ is the chance of mixing species when both intra- and inter-species mating can
 supply the requested parents. Rate `0` is intra-only. Rate `1` prefers
 inter-species mating and falls back to intra-species mating when inter-species
 mating is unavailable. An interior rate uses the only feasible route when the
-other cannot supply the requested parents. Offspring are still assigned by
-examining species in cyclic order.
+other cannot supply the requested parents. Offspring still join the closest
+representative within `--species_threshold`.
 Each species holds at most
 `--max_species_size` genomes (joining a full niche drops that species' worst
 member); global capacity is `--max_population_size`. After that local cap,
@@ -473,7 +475,7 @@ is [`scripts/run_breast_cancer_local.sh`](scripts/run_breast_cancer_local.sh)
 | `--max_population_size` | `30` | Genomes retained across all species |
 | `--max_species_size` | `None` | Max genomes in any one species. When omitted, equals `--max_population_size`. An explicit value must be `<= --max_population_size`. Full niches drop their worst member (species count uncapped) |
 | `--population_cutoff` | `None` | Retained or evaluated genomes required before initialization ends and crossover begins. When omitted, equals `--max_population_size`. Must be `>= 1` and `<= --max_population_size` |
-| `--species_threshold` | `0.5` | Join a species iff the Euclidean distance is at most this (must be `> 0`). `0.5` was calibrated for the previous Jaccard distance |
+| `--species_threshold` | `0.5` | Join the closest species whose Euclidean distance is at most this (must be `> 0`). Equal distances prefer the smaller species id. `0.5` was calibrated for the previous Jaccard distance |
 | `--circuit_distance` | `both` | `structure`, `weights`, or `both`. `structure` returns the presence-bit distance and ignores the encoder and decoder weights |
 | `--w_encoder` | `1/3` | Weight on the encoder distance. With the other two weights, must sum to 1. Ignored for `structure` |
 | `--w_circuit` | `1/3` | Weight on the circuit distance. With the other two weights, must sum to 1. Ignored for `structure` |

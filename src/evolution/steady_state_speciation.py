@@ -7,8 +7,9 @@ per-parameter angle gaps, or both, selected by ``circuit_distance``. A
 ``structure`` circuit ignores the encoder and decoder weights. Disabled gates
 are ignored. Duplicate identity matches steady state and islands: two genomes
 with the same enabled innovation IDs compete for one slot (better fitness
-wins) before the distance is consulted. Species are examined in cyclic order
-from a rotating assignment cursor. A species that is already at
+wins) before the distance is consulted. A candidate joins the species whose
+representative is closest, provided that distance is at most the threshold;
+equal distances prefer the smaller species id. A species that is already at
 ``max_species_size`` still accepts a join, then drops its worst member; the
 number of species is not capped. Parents are drawn by choosing a focal species
 uniformly from those eligible for the operator (any non-empty species for
@@ -117,9 +118,10 @@ class SteadyStateSpeciation(PopulationStrategy):
             type=float,
             default=0.5,
             help=(
-                "Join a species iff the Euclidean distance is at most this "
-                "threshold (must be > 0). The number 0.5 was calibrated for "
-                "the previous Jaccard distance, not for this formula."
+                "Join the closest species whose Euclidean distance is at most "
+                "this threshold (must be > 0). Equal distances prefer the "
+                "smaller species id. The number 0.5 was calibrated for the "
+                "previous Jaccard distance, not for this formula."
             ),
         )
         parser.add_argument(
@@ -202,8 +204,10 @@ class SteadyStateSpeciation(PopulationStrategy):
             max_population_size: Maximum retained genomes across all species.
             compare: Ordering used for fitness (negative means the first genome
                 is better).
-            species_threshold: Join when the Euclidean distance is at most this
-                value. ``0.5`` was calibrated for the previous Jaccard distance.
+            species_threshold: Join the closest species when its Euclidean
+                distance is at most this value. Equal distances prefer the
+                smaller species id. ``0.5`` was calibrated for the previous
+                Jaccard distance.
             circuit_distance: ``"structure"``, ``"weights"``, or ``"both"``.
             w_encoder: Weight on the encoder distance. Ignored for
                 ``"structure"``.
@@ -294,7 +298,6 @@ class SteadyStateSpeciation(PopulationStrategy):
         self.insertions = 0
         self.species_list: list[Species] = []
         self.next_species_id = 0
-        self.assignment_species = 0
 
     def restore(self, state: "RestartState") -> None:
         """Takes back the species a stopped run held, so its search continues.
@@ -302,15 +305,13 @@ class SteadyStateSpeciation(PopulationStrategy):
         Each genome goes back to the species recorded in its ``species_id``
         metadata. Species ids are never reused, so ``next_species_id`` resumes
         after the highest species id in the archive, including species that
-        no longer have a member. The assignment cursor starts over (the same
-        spirit as islands resetting ``current_island``).
+        no longer have a member.
 
         Args:
             state: The stopped run's state (see :mod:`src.utils.restart`).
 
         Returns:
-            None. Rebuilds ``species_list``, restores the insertion count, and
-            resets the assignment cursor.
+            None. Rebuilds ``species_list`` and restores the insertion count.
 
         Raises:
             ValueError: If any genome in ``state.population`` lacks
@@ -349,7 +350,6 @@ class SteadyStateSpeciation(PopulationStrategy):
             highest = max(highest, int(archived))
         self.next_species_id = highest + 1
         self.insertions = state.inserted_genomes
-        self.assignment_species = 0
 
         logger.info(
             "restored {} species holding {} genomes after {} insertions",
@@ -621,22 +621,16 @@ class SteadyStateSpeciation(PopulationStrategy):
         return None
 
     def _drop_species_at(self, index: int) -> None:
-        """Deletes the species at ``index`` and repairs the assignment cursor.
+        """Deletes the species at ``index``.
 
         Args:
             index: List position of the species to remove.
 
         Returns:
-            None. Mutates ``species_list`` and ``assignment_species``.
+            None. Mutates ``species_list``.
         """
 
         del self.species_list[index]
-        if not self.species_list:
-            self.assignment_species = 0
-            return
-        if index < self.assignment_species:
-            self.assignment_species -= 1
-        self.assignment_species %= len(self.species_list)
 
     def _remove_member(self, genome: CircuitGenome) -> None:
         """Removes ``genome`` and drops its species if emptied.
@@ -697,35 +691,31 @@ class SteadyStateSpeciation(PopulationStrategy):
         genome.metadata["species_id"] = species.species_id
         return species
 
-    def _join_species(
-        self, species: Species, genome: CircuitGenome, start: int
-    ) -> None:
-        """Adds ``genome`` to ``species`` and advances the assignment cursor.
+    def _join_species(self, species: Species, genome: CircuitGenome) -> None:
+        """Adds ``genome`` to ``species``.
 
         Args:
             species: Species that accepts the genome.
             genome: Candidate to retain in ``species``.
-            start: Assignment cursor index used for this attempt.
 
         Returns:
-            None. Mutates species membership, ``genome.metadata``, and
-            ``assignment_species``.
+            None. Mutates species membership and ``genome.metadata``.
         """
 
         species.genomes.append(genome)
         species.recompute_latest()
         genome.metadata["species_id"] = species.species_id
-        self.assignment_species = (start + 1) % len(self.species_list)
 
     def _assign(self, genome: CircuitGenome) -> tuple[Species, str, float | None]:
-        """Joins the first compatible species in cyclic order, or creates one.
+        """Joins the closest compatible species, or creates one.
 
-        Species are examined from ``assignment_species`` onward. After the
-        attempt, that cursor advances by one slot so no species keeps a
-        permanent first-look advantage. Join uses a non-strict threshold.
-        Overflow past ``max_species_size`` is handled after assignment by
-        dropping the worst member of that species. The number of live species
-        is not capped.
+        Every live representative is scored. The candidate joins the species
+        with the smallest distance when that distance is at most the
+        non-strict threshold. Equal distances prefer the smaller species id.
+        If no representative is within the threshold, the candidate founds a
+        species. Overflow past ``max_species_size`` is handled after
+        assignment by dropping the worst member of that species. The number
+        of live species is not capped.
 
         Args:
             genome: Candidate that is not an enabled-gate duplicate.
@@ -737,10 +727,10 @@ class SteadyStateSpeciation(PopulationStrategy):
 
         if not self.species_list:
             return self._new_species(genome), "created", None
-        count = len(self.species_list)
-        start = self.assignment_species % count
-        for offset in range(count):
-            species = self.species_list[(start + offset) % count]
+
+        best_species: Species | None = None
+        best_distance: float | None = None
+        for species in self.species_list:
             distance = euclidean_distance(
                 species.latest_genome,
                 genome,
@@ -749,12 +739,23 @@ class SteadyStateSpeciation(PopulationStrategy):
                 self.w_circuit,
                 self.w_decoder,
             )
-            if distance <= self.species_threshold:
-                self._join_species(species, genome, start)
-                return species, "joined", distance
-        created = self._new_species(genome)
-        self.assignment_species = (start + 1) % len(self.species_list)
-        return created, "created", None
+            if (
+                best_species is None
+                or best_distance is None
+                or distance < best_distance
+                or (
+                    distance == best_distance
+                    and species.species_id < best_species.species_id
+                )
+            ):
+                best_species = species
+                best_distance = distance
+
+        assert best_species is not None and best_distance is not None
+        if best_distance <= self.species_threshold:
+            self._join_species(best_species, genome)
+            return best_species, "joined", best_distance
+        return self._new_species(genome), "created", None
 
     def _evict_from_species(self, species: Species, candidate: CircuitGenome) -> bool:
         """Removes the worst member so ``species`` fits ``max_species_size``.

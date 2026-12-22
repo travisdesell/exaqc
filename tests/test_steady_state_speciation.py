@@ -333,22 +333,40 @@ def test_assignment_joins_at_exact_threshold() -> None:
     assert len(pop2.species_list) == 1
 
 
-def test_assignment_is_cyclic_not_shuffled() -> None:
-    """Equal-threshold ties prefer species in cyclic order from the cursor."""
+def test_assignment_joins_the_closest_compatible_species() -> None:
+    """A candidate joins the closest representative, not the first compatible one."""
 
     # Build two species under a tight threshold, then raise it so a new genome
-    # is within distance of both and must join the first examined.
+    # is within distance of both. The later species is closer, so first-fit
+    # would have joined the earlier species.
     pop = make_pop(species_threshold=0.4, rng_seed=0)
-    pop.insert_genome(MockGenome(1, [1], 0.5))
-    pop.insert_genome(MockGenome(2, [10], 0.5))
+    farther = MockGenome(1, [1], 0.5)
+    closer = MockGenome(2, [1, 2, 3, 4], 0.5)
+    pop.insert_genome(farther)
+    pop.insert_genome(closer)
     assert len(pop.species_list) == 2
+    pop.species_threshold = 0.7
+    child = MockGenome(3, [1, 2, 3], 0.4)
+    pop.insert_genome(child)
+    assert child.metadata["species_id"] == closer.metadata["species_id"]
+    assert farther.metadata["species_id"] != child.metadata["species_id"]
+    assert len(pop.species_list) == 2
+
+
+def test_assignment_breaks_equal_distance_ties_by_species_id() -> None:
+    """Equal closest distances join the species with the smaller id."""
+
+    pop = make_pop(species_threshold=0.4, rng_seed=0)
+    first = MockGenome(1, [1], 0.5)
+    second = MockGenome(2, [10], 0.5)
+    pop.insert_genome(first)
+    pop.insert_genome(second)
+    assert first.metadata["species_id"] < second.metadata["species_id"]
     pop.species_threshold = 0.6
-    pop.assignment_species = 0
     child = MockGenome(3, [100, 200], 0.4)
     pop.insert_genome(child)
-    assert child.metadata["species_id"] == pop.species_list[0].species_id
-    assert len(pop.species_list[0].genomes) == 2
-    assert pop.assignment_species == 1
+    assert child.metadata["species_id"] == first.metadata["species_id"]
+    assert len(pop.species_list) == 2
 
 
 def test_global_worst_eviction_can_remove_singletons() -> None:
@@ -488,7 +506,6 @@ def test_restore_rebuilds_species_from_metadata() -> None:
     )
     assert len(restored.species_list) == 2
     assert restored.insertions == 3
-    assert restored.assignment_species == 0
     assert (
         restored.next_species_id == max(s.species_id for s in restored.species_list) + 1
     )
@@ -957,20 +974,16 @@ def test_route_forced_survives_genome_serialization() -> None:
     assert "route_forced" not in restored_legacy.metadata
 
 
-def test_species_deletion_repairs_assignment_cursor() -> None:
-    """Deleting a species repairs the assignment cursor and does not reuse its id."""
+def test_species_deletion_does_not_reuse_species_id() -> None:
+    """Deleting a species does not reuse its id for a later founder."""
 
     pop = make_pop(inter_species_parent_rate=0.0, rng_seed=0)
     pop.insert_genome(compatible(1, 0.1, 0))
     pop.insert_genome(distant(2, 0.2, (10, 20)))
     pop.insert_genome(distant(3, 0.3, (30, 40)))
-    pop.assignment_species = 2
     pop._drop_species_at(0)
-    assert pop.assignment_species == 1
-    pop.assignment_species = 1
     deleted_id = pop.species_list[1].species_id
     pop._drop_species_at(1)
-    assert pop.assignment_species == 0
     assert deleted_id not in {species.species_id for species in pop.species_list}
     created = distant(9, 0.9, (90, 91))
     pop.insert_genome(created)
