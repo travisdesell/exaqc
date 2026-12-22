@@ -22,11 +22,33 @@ implement a plan the user has already approved: approving a plan approves the
 - If a change cannot go through Edit/Write, stop and ask the user, explaining
   exactly what will change.
 
-This is enforced in `.claude/settings.local.json` (an `Edit(/**)` ask rule, a
-`PreToolUse` Bash hook `.claude/hooks/bash_repo_write_gate.py` that denies
-scripted edits and asks before other file operations, and an auto-mode
-`hard_deny` rule), but the rule applies even where that enforcement misses a
-case: do not look for ways around it.
+"This repository" means the main checkout **and every git worktree of it**,
+wherever the worktree lives (e.g. under `~/Worktrees`).
+
+This is enforced by the tracked `.claude/settings.json`: an `Edit(/**)` ask rule
+(Edit rules also cover the Write tool), a `PreToolUse` Bash hook
+`.claude/scripts/bash_repo_write_gate.py`, and an auto-mode `hard_deny` rule.
+The hook **denies** scripted edits, redirects into the repo, and any file
+operation (`rm`/`mv`/`cp`/`ln`/`truncate`/`patch`, `find -delete`, `xargs rm`)
+or file-changing `git` command (`checkout`, `merge`, `reset`, `stash`, ...)
+whose target is inside the main checkout or any of its worktrees, or cannot be
+resolved. These are denials, not approval prompts, because an "ask" from a hook
+can be resolved automatically (e.g. in auto mode) without the user seeing it.
+When such an operation is genuinely needed, ask the user in chat; they run it
+themselves. It still asks before `git commit`, before file operations elsewhere
+outside the repo, and before `black`/`isort` without `--check`/`--diff`;
+scratch paths under `/tmp`/`/private/tmp` are not gated. Its tests are in
+`tests/test_bash_repo_write_gate.py`.
+
+An `Edit(/**)` rule only covers the folder the session was started in, so a
+session in the main checkout that edits a worktree elsewhere (e.g.
+`~/Worktrees/exaqc/<name>`) is not prompted by it. Add a matching ask rule for
+your own worktree location to your untracked `.claude/settings.local.json`
+(for example `"Edit(~/Worktrees/exaqc/**)"`), which Claude Code reads for
+sessions in the main checkout and in its worktrees.
+
+The rule applies even where that enforcement misses a case: do not look for
+ways around it.
 
 ## Type hints and docstrings (required)
 

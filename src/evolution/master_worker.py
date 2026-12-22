@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import dataclass
+from types import TracebackType
 from typing import Any, Callable
 
 from loguru import logger
@@ -409,6 +411,55 @@ def worker(
         evaluating_seconds,
         100.0 * evaluating_seconds / wall if wall > 0 else 0.0,
     )
+
+
+def abort_job_on_uncaught_exception() -> None:
+    """Makes an uncaught exception on any MPI rank end the whole job.
+
+    An exception that escapes one rank only ends that process: ``mpiexec`` keeps
+    the job alive, and every other rank waits forever on a message the dead
+    rank will never send, so a batch job sits hung until its time limit. This
+    installs a :data:`sys.excepthook` that, after printing the traceback as
+    usual, calls ``MPI.COMM_WORLD.Abort`` so the launcher stops every rank.
+
+    Exits via :class:`SystemExit` (such as ``parser.error``) are not uncaught
+    exceptions and are left alone. A serial run (one process) is left alone
+    too, since there are no other ranks to wait.
+
+    Call it as early as possible in an entry point's ``main``.
+
+    Returns:
+        None. Replaces :data:`sys.excepthook` when running on more than one rank.
+    """
+
+    comm = MPI.COMM_WORLD
+    if comm.Get_size() == 1:
+        return
+
+    previous = sys.excepthook
+
+    def abort(
+        exception_type: type[BaseException],
+        exception: BaseException,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Reports the uncaught exception, then aborts every rank in the job.
+
+        Args:
+            exception_type: The exception's class.
+            exception: The exception that escaped.
+            traceback: Where it was raised.
+
+        Returns:
+            None. Does not return in practice: ``Abort`` ends the process.
+        """
+
+        previous(exception_type, exception, traceback)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        comm.Abort(1)
+
+    sys.excepthook = abort
 
 
 def run_evolution(

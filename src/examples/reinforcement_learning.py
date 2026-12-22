@@ -42,7 +42,7 @@ from src.circuits.decoder import initialize_decoder
 from src.circuits.encoder import initialize_encoder
 from src.circuits.gate_specifications import GateSpecifications
 from src.evolution.exaqc import EXAQC
-from src.evolution.master_worker import run_evolution
+from src.evolution.master_worker import abort_job_on_uncaught_exception, run_evolution
 from src.evolution.population_strategy import PopulationStrategy
 from src.objectives.reinforcement_learning_objective import (
     ENV_CHOICES,
@@ -165,7 +165,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """Runs a reinforcement-learning experiment."""
+    """Runs a reinforcement-learning experiment.
+
+    Returns:
+        None. Writes the run's outputs under ``--out_dir``.
+    """
+
+    # An error on one MPI rank must end the job, not leave the others waiting.
+    abort_job_on_uncaught_exception()
 
     parser = build_parser()
     args = parser.parse_args()

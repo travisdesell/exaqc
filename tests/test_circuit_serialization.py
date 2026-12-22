@@ -1,5 +1,7 @@
 import copy
 import json
+import math
+
 import pytest
 import torch
 
@@ -216,3 +218,52 @@ def test_decoder_from_dict_without_state_dict():
     assert decoder.n_inputs == 4
     assert decoder.n_outputs == 2
     assert serialized == original
+
+
+@pytest.mark.parametrize("target", ["qiskit", "pennylane"])
+def test_json_round_trip_keeps_a_controlled_rotation_past_pi(target: str) -> None:
+    """A saved ``CRX`` angle is reloaded as that float, not folded by ``2π``.
+
+    ``-π + 0.01`` must not come back as ``π + 0.01``. The archive stores the
+    raw parameter and does not record a period.
+
+    Args:
+        target: The circuit framework (``"qiskit"`` or ``"pennylane"``).
+    """
+
+    parameter_name = "theta" if target == "qiskit" else "phi"
+    past_pi = math.pi + 0.5
+    near_negative_pi = -math.pi + 0.01
+
+    genome = CircuitGenome(
+        genome_number=1,
+        target=target,
+        input_qubits=expand_registers({"q": 2}),
+        metadata={},
+    )
+    genome.encoder = None
+    genome.decoder = None
+    genome.hyperparameters = {}
+    genome.add_gate(
+        depth=0.3,
+        method_name="crx",
+        qubits=[("q", 0), ("q", 1)],
+        parameters={parameter_name: past_pi},
+    )
+    genome.add_gate(
+        depth=0.7,
+        method_name="crx",
+        qubits=[("q", 0), ("q", 1)],
+        parameters={parameter_name: near_negative_pi},
+    )
+
+    serialized = json.loads(json.dumps(genome.to_dict()))
+    for gate in serialized["gates"]:
+        assert "parameter_periods" not in gate
+    restored = CircuitGenome.from_dict(serialized)
+
+    stored = [float(gate.parameters[parameter_name]) for gate in restored.gates]
+    assert stored[0] == pytest.approx(past_pi, abs=1e-12)
+    assert abs(stored[0] - (-math.pi + 0.5)) > 1.0
+    assert stored[1] == pytest.approx(near_negative_pi, abs=1e-12)
+    assert abs(stored[1] - (math.pi + 0.01)) > 1.0
