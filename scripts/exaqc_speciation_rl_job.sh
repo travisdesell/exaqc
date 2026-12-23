@@ -206,7 +206,7 @@ COMMAND=(
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"
-    --mutation_strategy uniform 1 3
+    --mutation_strategy uniform 1 8
     --parent_strategy uniform 2 5
     -qim u3
     -qom probs

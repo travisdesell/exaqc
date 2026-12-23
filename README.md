@@ -1330,13 +1330,14 @@ queues one Slurm job per run of
 Each job is an `nsga2_speciation` reinforcement-learning search on the four
 objectives `eval_return_mean:-1`, `eval_return_std:1`, `n_parameters:1`, and
 `n_gates:1`. It is separate from the PPO `steady_state_speciation` jobs above.
-Trainer defaults follow the local Walker2d four-objective run (`--algo reinforce
---learning_rate 0.01 --max_steps 250 --episodes 7 --eval_episodes 7
---improvement_cutoff 7 --train_vs_validation_bias 0.1 --log_every 1
---eval_seed 1000 --mutation_strategy uniform 1 8 --parent_strategy uniform 2 5
--qim ry -qom probs`). The genome budget is `10000`. Population defaults are
+Trainer defaults match the Walker2d islands PPO cell (`--algo ppo
+--learning_rate 0.0005 --rollout_steps 2048 --max_steps 1000 --episodes 20
+--eval_episodes 30 --improvement_cutoff 5 --train_vs_validation_bias 0.0
+--entropy_coef 0.015 --ema_alpha 0.1 --log_every 1 --eval_seed 1000
+--mutation_strategy uniform 1 3 --parent_strategy uniform 2 5 -qim u3
+-qom probs`). The genome budget is `50000`. Population defaults are
 10000 genomes, at most 30 per species, crossover after 200 genomes, threshold
-`3.0`, and distance weights `c_s = 1`, `c_q = 1`, `c_c = 1`. Jobs use Slurm
+`3.0`, and distance weights `c_s = 1`, `c_q = 0.4`, `c_c = 0.3`. Jobs use Slurm
 account `examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`,
 and activate `/home/os9660/envs/exaqc`. Capacity, per-species size, cutoff,
 threshold and weights are part of the archive name, so two cells do not resume
@@ -1353,14 +1354,14 @@ sh scripts/submit_exaqc_nsga2_speciation_rl_jobs.sh 1 1 walker walker2d 4 3
 | `MAX_SPECIES_SIZE` | `30` | `--max_species_size` |
 | `POPULATION_CUTOFF` | `200` | `--population_cutoff`; genomes before crossover |
 | `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (must be `> 0`) |
-| `C_S` / `C_Q` / `C_C` | `1` / `1` / `1` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
+| `C_S` / `C_Q` / `C_C` | `1` / `0.4` / `0.3` | `--c_s` / `--c_q` / `--c_c` (each `>= 0`) |
 | `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` (in `[0, 1]`) |
-| `EPISODES` | `7` | `--episodes` |
-| `EVAL_EPISODES` | `7` | `--eval_episodes` |
-| `MAX_STEPS` | `250` | `--max_steps` |
-| `IMPROVEMENT_CUTOFF` | `7` | `--improvement_cutoff`; 0 disables early stopping |
+| `EPISODES` | `20` | `--episodes` |
+| `EVAL_EPISODES` | `30` | `--eval_episodes` |
+| `MAX_STEPS` | `1000` | `--max_steps` |
+| `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
 | `LOG_EVERY` | `1` | `--log_every` |
-| `NUMBER_GENOMES` | `10000` | `--number_genomes` |
+| `NUMBER_GENOMES` | `50000` | `--number_genomes` |
 | `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
 | `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
 | `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |

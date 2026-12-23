@@ -15,12 +15,14 @@
 # One job is one run. It does not replace scripts/exaqc_speciation_rl_job.sh,
 # which stays the PPO steady_state_speciation search.
 #
-# Trainer defaults are the local Walker2d four-objective run: REINFORCE,
-# 7 episodes, improvement cutoff 7 (so the cutoff cannot stop the run before
-# those episodes), 7 eval episodes, 250 steps per episode, log every episode,
-# learning rate 0.01, train_vs_validation_bias 0.1, ry / probs, mutation
-# uniform 1 8, parents uniform 2 5, eval seed 1000. The population sub-command
-# is nsga2_speciation with the four default objectives (maximize eval return,
+# Trainer defaults match the Walker2d islands PPO runs
+# (exaqc_eval30_param_gates_*walker2d* / the islands reference cell): PPO,
+# learning rate 0.0005, rollout_steps 2048, max_steps 1000, 20 episodes,
+# improvement cutoff 5, 30 eval episodes, log every episode, entropy 0.015,
+# ema_alpha 0.1, train_vs_validation_bias 0.0, u3 / probs, mutation uniform
+# 1 3, parents uniform 2 5, eval seed 1000. The genome budget default is
+# 50000 (same as those islands runs). The population sub-command is
+# nsga2_speciation with the four default objectives (maximize eval return,
 # minimize its standard deviation, parameter count, and gate count).
 #
 # This job belongs to os9660: account examm-rnn on tigris, archives and logs
@@ -68,12 +70,12 @@ POPULATION_CUTOFF=${POPULATION_CUTOFF:-200}
 HEALTHY_REWARD_ENVIRONMENTS="hopper walker2d ant humanoid"
 
 HEALTHY_REWARD=${HEALTHY_REWARD:-}
-EPISODES=${EPISODES:-7}
-EVAL_EPISODES=${EVAL_EPISODES:-7}
-MAX_STEPS=${MAX_STEPS:-250}
-IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-7}
+EPISODES=${EPISODES:-20}
+EVAL_EPISODES=${EVAL_EPISODES:-30}
+MAX_STEPS=${MAX_STEPS:-1000}
+IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-5}
 LOG_EVERY=${LOG_EVERY:-1}
-NUMBER_GENOMES=${NUMBER_GENOMES:-10000}
+NUMBER_GENOMES=${NUMBER_GENOMES:-50000}
 # ${VAR-default} so EVAL_SEED= still clears the pin.
 EVAL_SEED=${EVAL_SEED-1000}
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
@@ -207,29 +209,32 @@ case "$USE_ONLY" in
 esac
 read -r -a USE_ONLY_GATES <<<"$USE_ONLY"
 
-log "trainer settings accepted: algo=reinforce episodes=${EPISODES} eval_episodes=${EVAL_EPISODES} max_steps=${MAX_STEPS} cutoff=${IMPROVEMENT_CUTOFF} log_every=${LOG_EVERY} genomes=${NUMBER_GENOMES} gates=${USE_ONLY}"
+log "trainer settings accepted: algo=ppo episodes=${EPISODES} eval_episodes=${EVAL_EPISODES} max_steps=${MAX_STEPS} cutoff=${IMPROVEMENT_CUTOFF} log_every=${LOG_EVERY} genomes=${NUMBER_GENOMES} gates=${USE_ONLY}"
 
 # The population sub-command comes last. --use_only takes any number of values,
 # so another flag must follow it.
 COMMAND=(
     python3.12 -m mpi4py -m src.examples.reinforcement_learning
-    --algo reinforce
+    --algo ppo
     --logging_level INFO
     --env "$ENVIRONMENT"
-    --learning_rate 0.01
+    --learning_rate 0.0005
+    --rollout_steps 2048
     --max_steps "$MAX_STEPS"
     --input_qubits "$INPUT_QUBITS"
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
+    --entropy_coef 0.015
     --episodes "$EPISODES"
     ${HEALTHY_REWARD_ARGUMENTS[@]+"${HEALTHY_REWARD_ARGUMENTS[@]}"}
     --eval_episodes "$EVAL_EPISODES"
-    --train_vs_validation_bias 0.1
+    --train_vs_validation_bias 0.0
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
+    --ema_alpha 0.1
     --log_every "$LOG_EVERY"
     --mutation_strategy uniform 1 8
     --parent_strategy uniform 2 5
-    -qim ry
+    -qim u3
     -qom probs
     --encoding linear
     --decoding linear

@@ -152,7 +152,7 @@ def test_healthy_reward_environment_list_matches_the_entry_point() -> None:
 
 
 def test_default_command_is_the_four_objective_search() -> None:
-    """The dry-run command is REINFORCE NSGA-II speciation with four objectives."""
+    """The dry-run command is PPO NSGA-II speciation matched to islands Walker2d."""
 
     argv = _job_command()
     assert "" not in argv
@@ -163,18 +163,21 @@ def test_default_command_is_the_four_objective_search() -> None:
         args = build_parser().parse_args(argv)
 
     assert args.env == "walker2d"
-    assert args.algo == "reinforce"
+    assert args.algo == "ppo"
     assert args.population_strategy == "nsga2_speciation"
-    assert args.episodes == 7
-    assert args.eval_episodes == 7
-    assert args.max_steps == 250
-    assert args.improvement_cutoff == 7
-    assert args.learning_rate == 0.01
-    assert args.train_vs_validation_bias == 0.1
-    assert args.number_genomes == 10000
+    assert args.episodes == 20
+    assert args.eval_episodes == 30
+    assert args.max_steps == 1000
+    assert args.improvement_cutoff == 5
+    assert args.learning_rate == 0.0005
+    assert args.rollout_steps == 2048
+    assert args.entropy_coef == 0.015
+    assert args.ema_alpha == 0.1
+    assert args.train_vs_validation_bias == 0.0
+    assert args.number_genomes == 50000
     assert args.input_qubits == 4
     assert args.output_qubits == 3
-    assert args.quantum_input_mode == "ry"
+    assert args.quantum_input_mode == "u3"
     assert args.quantum_output_mode == "probs"
     assert args.mutation_strategy == ["uniform", "1", "8"]
     assert args.parent_strategy == ["uniform", "2", "5"]

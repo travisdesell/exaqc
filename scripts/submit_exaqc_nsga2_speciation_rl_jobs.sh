@@ -14,9 +14,10 @@
 # scripts/submit_exaqc_speciation_rl_jobs.sh.
 #
 # Defaults: global population 10000, at most 30 genomes per species, crossover
-# after 200 genomes, threshold 3.0, and distance weights c_s=1, c_q=1, c_c=1.
-# Trainer settings live in the job script (REINFORCE, 7 episodes, 7 eval
-# episodes, 250 steps).
+# after 200 genomes, threshold 3.0, and distance weights c_s=1, c_q=0.4,
+# c_c=0.3. Trainer settings live in the job script and match the Walker2d
+# islands PPO cell (PPO, 20 episodes, 30 eval episodes, 1000 steps, 50000
+# genomes).
 #
 # Environment variables:
 #   MAX_POPULATION_SIZE       genomes retained across species (default 10000)
@@ -24,7 +25,7 @@
 #                             exported to the job script)
 #   POPULATION_CUTOFF         genomes before crossover (default 200; exported)
 #   SPECIES_THRESHOLD         join when delta <= this (default 3.0, must be > 0)
-#   C_S / C_Q / C_C           distance weights (default 1 / 1 / 1, each >= 0)
+#   C_S / C_Q / C_C           distance weights (default 1 / 0.4 / 0.3, each >= 0)
 #   INTER_SPECIES_PARENT_RATE fraction of multi-parent draws that mix species
 #                             (default 0.1, in [0, 1])
 #   EPISODES, EVAL_EPISODES, MAX_STEPS, IMPROVEMENT_CUTOFF, LOG_EVERY,
@@ -52,8 +53,8 @@ POPULATION_CUTOFF=${POPULATION_CUTOFF:-200}
 export POPULATION_CUTOFF
 SPECIES_THRESHOLD=${SPECIES_THRESHOLD:-3.0}
 C_S=${C_S:-1}
-C_Q=${C_Q:-1}
-C_C=${C_C:-1}
+C_Q=${C_Q:-0.4}
+C_C=${C_C:-0.3}
 INTER_SPECIES_PARENT_RATE=${INTER_SPECIES_PARENT_RATE:-0.1}
 
 ENVIRONMENTS="cartpole acrobot mountaincar mountaincar_continuous frozenlake pendulum hopper walker2d halfcheetah ant humanoid"
