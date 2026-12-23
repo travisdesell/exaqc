@@ -19,12 +19,20 @@
 # Environment variables:
 #   NUMBER_GENOMES  genomes each run evaluates (default 50000)
 #   TIME_LIMIT      Slurm wall-time limit, passed to sbatch as -t
+#   ARCHIVE_DIR     genome archives
+#                   (default /home/os9660/exaqc/genome_archives);
+#                   exported so the job writes the same place
+#   LOG_DIR         Slurm stdout/stderr
+#                   (default /home/os9660/exaqc/logs/exaqc_inheritance)
+#   SLURM_ACCOUNT / SLURM_PARTITION
+#                   override the job script's #SBATCH -A / -p
 #   DRY_RUN         when set, print the sbatch commands instead of submitting
 
 set -eu
 
-#: Where the job script writes Slurm's stdout/stderr, one pair per job.
-LOG_DIR=/home/tjdvse/logs/exaqc_inheritance
+LOG_DIR=${LOG_DIR:-/home/os9660/exaqc/logs/exaqc_inheritance}
+ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
+export ARCHIVE_DIR
 
 ARMS="l0 b0 l1"
 
@@ -43,7 +51,8 @@ examples:
       sh scripts/submit_exaqc_inheritance_walker2d_jobs.sh 1 1 l0
 
 environment variables (all optional):
-  NUMBER_GENOMES, TIME_LIMIT, DRY_RUN
+  NUMBER_GENOMES, TIME_LIMIT, ARCHIVE_DIR, LOG_DIR,
+  SLURM_ACCOUNT, SLURM_PARTITION, DRY_RUN
 USAGE
     exit 2
 }
@@ -51,6 +60,11 @@ USAGE
 die() {
     printf 'error: %s\n\n' "$*" >&2
     usage
+}
+
+# Progress goes to stderr so a dry-run's sbatch lines stay alone on stdout.
+log() {
+    printf 'submit: %s\n' "$*" >&2
 }
 
 is_whole_number() {
@@ -113,10 +127,16 @@ JOB_SCRIPT="$SCRIPT_DIR/exaqc_inheritance_walker2d_job.sh"
 [ -f "$JOB_SCRIPT" ] ||
     die "the job script is missing: $JOB_SCRIPT"
 
+log "arguments ok: runs ${MIN_RUN}-${MAX_RUN} arms=${SUBMIT_ARMS}"
+log "archives=${ARCHIVE_DIR} logs=${LOG_DIR} job=${JOB_SCRIPT}"
+
 if [ -z "${DRY_RUN:-}" ]; then
     command -v sbatch >/dev/null 2>&1 ||
         die "sbatch is not available, so these jobs cannot be submitted from here"
     mkdir -p "$LOG_DIR"
+    log "sbatch is available and ${LOG_DIR} is ready"
+else
+    log "dry-run: printing sbatch lines, not submitting"
 fi
 
 # Each archive directory is the job name, so two arms or two run indices cannot
@@ -127,6 +147,8 @@ while [ "$run" -le "$MAX_RUN" ]; do
         name="exaqc_inherit_${arm}_walker2d_i20_${run}"
 
         set -- sbatch \
+            ${SLURM_ACCOUNT:+-A} ${SLURM_ACCOUNT:+"$SLURM_ACCOUNT"} \
+            ${SLURM_PARTITION:+-p} ${SLURM_PARTITION:+"$SLURM_PARTITION"} \
             ${TIME_LIMIT:+-t} ${TIME_LIMIT:+"$TIME_LIMIT"} \
             -J "$name" \
             -o "${LOG_DIR}/${name}_%j.o" \
@@ -136,10 +158,15 @@ while [ "$run" -le "$MAX_RUN" ]; do
             "$name"
 
         if [ -n "${DRY_RUN:-}" ]; then
+            log "dry-run run ${run} ${arm}: ${name}"
             printf '%s\n' "$*"
         else
+            log "submitting run ${run} ${arm}: ${name}"
             "$@"
+            log "submitted run ${run} ${arm}: ${name}"
         fi
     done
     run=$((run + 1))
 done
+
+log "finished runs ${MIN_RUN}-${MAX_RUN}"

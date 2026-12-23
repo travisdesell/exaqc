@@ -16,14 +16,18 @@
 # archive trainer settings, 20 training episodes, evaluation on 30 greedy
 # episodes from seed 1000, and beta = 0.
 #
-# Optional environment variables: NUMBER_GENOMES, TIME_LIMIT is set by the
-# submitting script, and DRY_RUN prints the search command instead of running it.
+# This job belongs to os9660: account examm-rnn on tigris, archives and logs
+# under /home/os9660/exaqc, and the virtualenv at /home/os9660/envs/exaqc.
+# The submitting script overrides -J, -o and -e per run.
+#
+# Optional environment variables: NUMBER_GENOMES, ARCHIVE_DIR, and DRY_RUN.
+# TIME_LIMIT is set by the submitting script.
 #
 #SBATCH -J exaqc_inherit_walker2d
 #SBATCH -t 7-00:00:00
-#SBATCH -A neuroevolution -p tigris
-#SBATCH -o /home/tjdvse/logs/exaqc_inheritance/output_%j.o
-#SBATCH -e /home/tjdvse/logs/exaqc_inheritance/error_%j.e
+#SBATCH -A examm-rnn -p tigris
+#SBATCH -o /home/os9660/exaqc/logs/exaqc_inheritance/output_%j.o
+#SBATCH -e /home/os9660/exaqc/logs/exaqc_inheritance/error_%j.e
 #SBATCH --nodes=1
 #SBATCH --ntasks=144
 #SBATCH --ntasks-per-node=144
@@ -32,8 +36,14 @@
 
 set -eu
 
-#: Where each run's genome archive is written.
-ARCHIVE_DIR=/home/tjdvse/genome_archives
+# Progress goes to stderr. Slurm's -e file collects it; dry-run stdout stays
+# the search command alone.
+log() {
+    printf 'job: %s\n' "$*" >&2
+}
+
+#: Where each run's genome archive is written. ARCHIVE_DIR overrides it.
+ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 
 #: Genomes the run evaluates. The historical Walker2d archives were configured
 #: for 50,000; the paper has not frozen the confirmatory budget.
@@ -81,6 +91,9 @@ case "$RUN_NAME" in
 esac
 
 OUT_DIR="${ARCHIVE_DIR}/${RUN_NAME}"
+
+log "received ${RUN_NAME}: arm=${ARM} inheritance=${INHERITANCE_MODE} optimizer=${OPTIMIZER_INHERITANCE} genomes=${NUMBER_GENOMES}"
+log "archive ${OUT_DIR}"
 
 # --topology takes any number of values, so the islands sub-command comes last.
 # Running under `-m mpi4py` makes an uncaught exception on any rank abort the
@@ -132,14 +145,36 @@ COMMAND=(
 )
 
 if [ -n "${DRY_RUN:-}" ]; then
+    log "dry-run: printing the search command, not launching"
     printf '%s\n' "${COMMAND[*]}"
     exit 0
 fi
 
 export PMIX_MCA_psec="^munge"
 
+# Tigris CPU nodes: a CUDA build of torch still calls cuInit via autograd and
+# can segfault when no GPU is usable. Hide devices from every rank before
+# Python starts. Prefer a CPU torch wheel in ~/envs/exaqc (see TIGRIS.md).
+export CUDA_VISIBLE_DEVICES=
+export HIP_VISIBLE_DEVICES=
+export NVIDIA_VISIBLE_DEVICES=
+
+log "loading openmpi /ttqroyz"
+# sbatch copies the submitter's environment, and #SBATCH uses bash -l, so
+# openmpi may already be loaded (interactive spack load or a leftover module).
+# spack refuses a second load; clear first, then pin /ttqroyz.
+spack unload -a >/dev/null 2>&1 || true
 spack load openmpi /ttqroyz
+log "openmpi loaded"
 
-source /home/tjdvse/envs/exaqc/bin/activate
+log "activating /home/os9660/envs/exaqc"
+source /home/os9660/envs/exaqc/bin/activate
+log "virtualenv activated"
 
+log "starting search (CUDA_VISIBLE_DEVICES='${CUDA_VISIBLE_DEVICES}')"
+set +e
 srun "${COMMAND[@]}"
+status=$?
+set -e
+log "search exited ${status}"
+exit "$status"

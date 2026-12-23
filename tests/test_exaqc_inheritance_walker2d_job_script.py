@@ -34,7 +34,16 @@ def _dry_env(**settings: str) -> dict[str, str]:
     inherited = {
         name: value
         for name, value in os.environ.items()
-        if name not in {"NUMBER_GENOMES", "TIME_LIMIT", "DRY_RUN"}
+        if name
+        not in {
+            "NUMBER_GENOMES",
+            "TIME_LIMIT",
+            "DRY_RUN",
+            "ARCHIVE_DIR",
+            "LOG_DIR",
+            "SLURM_ACCOUNT",
+            "SLURM_PARTITION",
+        }
     }
     return {**inherited, "DRY_RUN": "1", **settings}
 
@@ -114,3 +123,14 @@ def test_submit_script_dry_run_names_each_arm_and_run() -> None:
     assert "exaqc_inherit_b0_walker2d_i20_1" in lines[1]
     assert "exaqc_inherit_l1_walker2d_i20_1" in lines[2]
     assert "exaqc_inherit_l0_walker2d_i20_2" in lines[3]
+    assert "/home/os9660/exaqc/logs/exaqc_inheritance/" in lines[0]
+
+
+def test_job_script_writes_archives_under_the_os9660_account() -> None:
+    """The dry-run search command stores archives under the os9660 tree."""
+
+    arguments = _job_arguments("l0")
+    out_dir = arguments[arguments.index("--out_dir") + 1]
+    assert out_dir == (
+        "/home/os9660/exaqc/genome_archives/exaqc_inherit_l0_walker2d_i20_1"
+    )
