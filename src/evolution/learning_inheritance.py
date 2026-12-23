@@ -170,9 +170,10 @@ def pack_worker_response(
 ) -> dict[str, Any]:
     """Builds the dict a worker sends back to the master.
 
-    Lamarckian and Darwinian evaluation send the genome dict alone, which is
-    what workers sent before inheritance modes existed. Baldwinian evaluation
-    sends the heritable genome and the learned checkpoint as separate entries.
+    Lamarckian and Darwinian evaluation send the genome dict alone when there
+    are no sidecars, which is what workers sent before inheritance modes
+    existed. Baldwinian evaluation, and any evaluation that recorded birth,
+    last, or optimizer sidecars, sends a structured payload.
 
     Args:
         genome: The genome to insert. Under Baldwinian mode its parameters are
@@ -182,17 +183,23 @@ def pack_worker_response(
             and Darwinian evaluation.
 
     Returns:
-        ``genome.to_dict()`` when ``learned_checkpoint`` is ``None``, otherwise
-        a dict with ``inheritance_mode``, ``genome`` and ``learned_checkpoint``.
+        ``genome.to_dict()`` when there is no learned checkpoint and no
+        sidecar, otherwise a dict with ``inheritance_mode``, ``genome``, and
+        any recorded sidecars.
     """
 
-    if learned_checkpoint is None:
+    sidecars = dict(getattr(genome, "sidecars", {}) or {})
+    if learned_checkpoint is None and not sidecars:
         return genome.to_dict()
-    return {
-        "inheritance_mode": BALDWINIAN,
+    payload: dict[str, Any] = {
+        "inheritance_mode": genome.metadata.get("inheritance_mode", BALDWINIAN),
         "genome": genome.to_dict(),
-        "learned_checkpoint": learned_checkpoint,
+        "sidecars": sidecars,
     }
+    if learned_checkpoint is not None:
+        payload["learned_checkpoint"] = learned_checkpoint
+        payload["inheritance_mode"] = BALDWINIAN
+    return payload
 
 
 def unpack_worker_response(
@@ -212,6 +219,21 @@ def unpack_worker_response(
         ValueError: If a Baldwinian response is missing either payload.
     """
 
+    if "genome" in data and isinstance(data.get("genome"), dict) and "gates" in data["genome"]:
+        genome_payload = data["genome"]
+        genome = CircuitGenome.from_dict(genome_payload)
+        sidecars = data.get("sidecars") or {}
+        if isinstance(sidecars, dict):
+            genome.sidecars = sidecars
+        if data.get("inheritance_mode") != BALDWINIAN:
+            return genome, None
+        checkpoint = data.get("learned_checkpoint")
+        if not isinstance(checkpoint, dict):
+            raise ValueError(
+                "a baldwinian worker response must carry 'genome' and "
+                "'learned_checkpoint' dicts"
+            )
+        return genome, checkpoint
     if data.get("inheritance_mode") != BALDWINIAN:
         return CircuitGenome.from_dict(data), None
     genome_payload = data.get("genome")
@@ -221,4 +243,8 @@ def unpack_worker_response(
             "a baldwinian worker response must carry 'genome' and "
             "'learned_checkpoint' dicts"
         )
-    return CircuitGenome.from_dict(genome_payload), checkpoint
+    genome = CircuitGenome.from_dict(genome_payload)
+    sidecars = data.get("sidecars") or {}
+    if isinstance(sidecars, dict):
+        genome.sidecars = sidecars
+    return genome, checkpoint

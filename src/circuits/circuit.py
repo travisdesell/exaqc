@@ -211,6 +211,12 @@ class CircuitGenome:
         self.metadata = metadata
         self.task = task
         self.task_target = task_target
+        #: Archive sidecars filled after evaluation: birth/last checkpoints and
+        #: optional optimizer state. Not part of ``to_dict``.
+        self.sidecars: dict[str, Any] = {}
+        #: Weight snapshots the RL trainer records before restoring the selected
+        #: checkpoint. Not part of ``to_dict``.
+        self.checkpoint_states: dict[str, Any] = {}
 
         # these should be specified by EXAQC
 

@@ -19,7 +19,12 @@ from src.evolution.crossover import (
     exponential_crossover,
     n_ary_crossover,
 )
+from src.evolution.checkpoint_snapshots import stamp_parent_scores
 from src.evolution.learning_inheritance import require_inheritance_mode
+from src.evolution.optimizer_inheritance import (
+    ADAM_INHERITANCE,
+    transfer_optimizer_state,
+)
 from src.evolution.mutation import (
     add_gate_with_selection,
     disable_gate,
@@ -74,8 +79,9 @@ class EXAQC:
             None. Mutates ``parser`` by adding ``--mutation_strategy``/``-ms``,
             ``--parent_strategy``/``-ps``, ``--binary_crossover_rate``,
             ``--n_ary_crossover_rate``, ``--exponential_crossover_rate``,
-            ``--number_genomes``, ``--timing_report_every`` and
-            ``--inheritance_mode``. Where the run's
+            ``--number_genomes``, ``--timing_report_every``,
+            ``--inheritance_mode``, ``--optimizer_inheritance`` and
+            ``--optimizer_state_variant``. Where the run's
             outputs are written
             (``--out_dir``, ``--shared_file_system``) is added by
             :meth:`GenomeArchive.initialize_parser`.
@@ -161,6 +167,28 @@ class EXAQC:
             ),
         )
 
+        parser.add_argument(
+            "--optimizer_inheritance",
+            choices=("fresh", "adam"),
+            default="fresh",
+            help=(
+                "Whether a Lamarckian child starts with fresh Adam state or with "
+                "eligible state from the selected parent checkpoint. 'adam' is valid "
+                "only with --inheritance_mode lamarckian."
+            ),
+        )
+
+        parser.add_argument(
+            "--optimizer_state_variant",
+            choices=("full", "reset_step", "second_moment"),
+            default="full",
+            help=(
+                "Which inherited Adam state a child receives when "
+                "--optimizer_inheritance adam is set. 'full' keeps both moments and "
+                "the step count."
+            ),
+        )
+
     def __init__(
         self,
         gate_specifications: GateSpecifications,
@@ -183,6 +211,8 @@ class EXAQC:
         archive: GenomeArchive | None = None,
         restarting: bool = False,
         inheritance_mode: str = "lamarckian",
+        optimizer_inheritance: str = "fresh",
+        optimizer_state_variant: str = "full",
     ) -> None:
         """
         Creates an instance of Evolutionary Exploration of Augmenting Quantum Circuits given a
@@ -247,6 +277,11 @@ class EXAQC:
                 place. ``baldwinian`` trains a clone and retains birth parameters
                 for reproduction. ``darwinian`` evaluates birth parameters without
                 training.
+            optimizer_inheritance: ``fresh`` (the default) starts every child
+                with a new Adam optimizer. ``adam`` transfers eligible parent
+                state and is valid only with Lamarckian inheritance.
+            optimizer_state_variant: Which inherited tensors a child receives
+                when ``optimizer_inheritance`` is ``adam``.
 
         Returns:
             None. Sets the search's configuration and state, including
@@ -262,7 +297,15 @@ class EXAQC:
         self.population = population
         self.objective = objective
         self.inheritance_mode = require_inheritance_mode(inheritance_mode)
+        from src.evolution.optimizer_inheritance import require_optimizer_inheritance
+
+        self.optimizer_inheritance = require_optimizer_inheritance(
+            optimizer_inheritance, self.inheritance_mode
+        )
+        self.optimizer_state_variant = optimizer_state_variant
         self.hyperparameters = hyperparameters
+        self.hyperparameters["optimizer_inheritance"] = self.optimizer_inheritance
+        self.hyperparameters["optimizer_state_variant"] = self.optimizer_state_variant
         # The quantum backend (qiskit/pennylane) is a property of the gate set,
         # so it is taken from there rather than passed separately, and stamped
         # onto every genome this search creates.
@@ -379,7 +422,11 @@ class EXAQC:
                 # whatever the population strategy records about itself, such as
                 # how an island search's islands are connected
                 **self.population.run_info(),
-                inheritance={"mode": self.inheritance_mode},
+                inheritance={
+                    "mode": self.inheritance_mode,
+                    "optimizer_inheritance": self.optimizer_inheritance,
+                    "optimizer_state_variant": self.optimizer_state_variant,
+                },
             )
 
     def validate_mutation_strategy(self, mutation_strategy: list[str]):
@@ -746,6 +793,7 @@ class EXAQC:
             logger.info(
                 f"set child encoder and decoder: {type(child.encoder)}, {type(child.decoder)}"
             )
+            stamp_parent_scores(child, [])
 
             return self.record_generation(child)
 
@@ -758,6 +806,8 @@ class EXAQC:
             exponential_cutoff = n_ary_cutoff + exponential_crossover_rate
 
             child = None
+            parents_for_scores: list[CircuitGenome] = []
+            crossover_child = False
             while child is None:
                 r = random.uniform(0, 1.0)
 
@@ -779,6 +829,8 @@ class EXAQC:
                         # two parents could not be used in exponential crossover, so try
                         # to generate a new child
                         continue
+                    parents_for_scores = list(parents)
+                    crossover_child = True
 
                 elif r < n_ary_cutoff:
                     n_ary_parents = self.get_parent_count()
@@ -797,6 +849,8 @@ class EXAQC:
                     )
 
                     n_ary_crossover(child, parents)
+                    parents_for_scores = list(parents)
+                    crossover_child = True
 
                 elif r < exponential_cutoff:
                     parents, metadata = self.population.get_parents(2)
@@ -813,6 +867,8 @@ class EXAQC:
                     )
 
                     exponential_crossover(child, parents[0], parents[1])
+                    parents_for_scores = list(parents)
+                    crossover_child = True
 
                 else:
                     parent, metadata = self.population.get_parent()
@@ -836,6 +892,8 @@ class EXAQC:
                     child.decoder = (
                         parent.decoder.copy() if parent.decoder is not None else None
                     )
+                    parents_for_scores = [parent]
+                    crossover_child = False
 
                 if not child.is_valid():
                     logger.warning(
@@ -867,7 +925,60 @@ class EXAQC:
             else:
                 assert child.decoder is not None
 
+            stamp_parent_scores(child, parents_for_scores)
+            self._attach_inherited_optimizer_state(
+                child, parents_for_scores, crossover_child
+            )
+
             return self.record_generation(child)
+
+    def _attach_inherited_optimizer_state(
+        self,
+        child: CircuitGenome,
+        parents: list[CircuitGenome],
+        crossover: bool,
+    ) -> None:
+        """Transfers eligible parent Adam state onto ``child`` when that arm is on.
+
+        Args:
+            child: The newly generated genome.
+            parents: The parents used to produce ``child``.
+            crossover: True when ``child`` was produced by recombination.
+
+        Returns:
+            None. Sets ``child.inherited_optimizer_state`` and records the
+            transfer report on ``child.metadata``.
+        """
+
+        if self.optimizer_inheritance != ADAM_INHERITANCE or not parents:
+            child.metadata["optimizer_transfer"] = {
+                "transferred": [],
+                "reset": {"*": "fresh_or_no_parent"},
+                "exposed_to_edit": [],
+            }
+            return
+        reference_number = child.metadata.get("reference_parent")
+        parent = parents[0]
+        for candidate in parents:
+            if candidate.genome_number == reference_number:
+                parent = candidate
+                break
+        parent_checkpoint = None
+        sidecars = getattr(parent, "sidecars", {}) or {}
+        if isinstance(sidecars.get("optimizer_state"), dict):
+            parent_checkpoint = sidecars["optimizer_state"]
+        elif isinstance(getattr(parent, "optimizer_checkpoint_json", None), dict):
+            parent_checkpoint = parent.optimizer_checkpoint_json
+        transferred, report = transfer_optimizer_state(
+            parent,
+            child,
+            parent_checkpoint,
+            generated_by=list(child.metadata.get("generated_by") or []),
+            crossover=crossover,
+        )
+        child.inherited_optimizer_state = transferred
+        child.metadata["inherited_optimizer_state"] = transferred
+        child.metadata["optimizer_transfer"] = report
 
     def insert_genome(
         self,
@@ -917,11 +1028,13 @@ class EXAQC:
             return
 
         with self.insert_timer.time("archive"):
+            sidecars = getattr(genome, "sidecars", None) or None
             self.archive.add_genome(
                 genome,
                 insertion=self.inserted_genomes,
                 island=genome.metadata.get("island_id"),
                 learned_checkpoint=learned_checkpoint,
+                **({} if not sidecars else {"sidecars": sidecars}),
             )
 
         with self.insert_timer.time("population_events"):

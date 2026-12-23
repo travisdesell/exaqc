@@ -94,6 +94,7 @@ Action spaces
 from __future__ import annotations
 
 import argparse
+import copy
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -112,6 +113,10 @@ import gymnasium as gym
 
 from src.circuits.circuit import CircuitGenome
 from src.dropout.quantum_dropout import sample_quantum_dropout
+from src.evolution.checkpoint_snapshots import (
+    block_gradient_norms,
+    block_parameter_change,
+)
 
 #: Bounds applied to the per-dimension log-standard-deviation a continuous
 #: (Gaussian) policy reads from the decoder, keeping the sampled action scale
@@ -653,12 +658,167 @@ RL_HYPERPARAMETER_DEFAULTS: dict[str, Any] = {
     "epsilon_decay": 0.995,
     "improvement_cutoff": 30,
     "quantum_dropout": False,
+    "lr_warmup_updates": 0,
+    "optimizer_inheritance": "fresh",
+    "optimizer_state_variant": "full",
 }
 
 
 # ---------------------------------------------------------------------------
 # Small self-contained RL math helpers
 # ---------------------------------------------------------------------------
+
+
+def _install_learning_rate_warmup(
+    optimizer: torch.optim.Optimizer, hp: SimpleNamespace
+) -> None:
+    """Scales Adam's learning rate linearly over the first warmup updates.
+
+    Args:
+        optimizer: The optimizer whose ``step`` is wrapped.
+        hp: Resolved hyperparameters. ``lr_warmup_updates`` of 0 leaves the
+            optimizer unchanged.
+
+    Returns:
+        None. Replaces ``optimizer.step`` when warmup is requested.
+    """
+
+    warmup = int(getattr(hp, "lr_warmup_updates", 0) or 0)
+    if warmup <= 0:
+        return
+    base_lr = float(hp.learning_rate)
+    updates = {"count": 0}
+    original_step = optimizer.step
+
+    def stepped(*args: Any, **kwargs: Any) -> Any:
+        """Applies one warmed-up optimizer step.
+
+        Args:
+            *args: Positional arguments forwarded to the original ``step``.
+            **kwargs: Keyword arguments forwarded to the original ``step``.
+
+        Returns:
+            Whatever the original ``step`` returns.
+        """
+
+        updates["count"] += 1
+        scale = min(1.0, updates["count"] / warmup)
+        for group in optimizer.param_groups:
+            group["lr"] = base_lr * scale
+        return original_step(*args, **kwargs)
+
+    optimizer.step = stepped  # type: ignore[method-assign]
+
+
+def _clone_optimizer_state(optimizer: torch.optim.Optimizer) -> dict[str, Any]:
+    """Returns a detached copy of ``optimizer.state_dict()``.
+
+    Args:
+        optimizer: The optimizer to snapshot.
+
+    Returns:
+        A deep copy of the optimizer state dict with cloned tensors.
+    """
+
+    raw = optimizer.state_dict()
+    cloned_state: dict[Any, Any] = {}
+    for key, entry in raw.get("state", {}).items():
+        cloned_entry: dict[str, Any] = {}
+        for name, value in entry.items():
+            cloned_entry[name] = (
+                value.detach().clone() if torch.is_tensor(value) else copy.deepcopy(value)
+            )
+        cloned_state[key] = cloned_entry
+    return {"state": cloned_state, "param_groups": copy.deepcopy(raw["param_groups"])}
+
+
+def _restore_optimizer_state(
+    optimizer: torch.optim.Optimizer, state: dict[str, Any] | None
+) -> None:
+    """Loads a snapshot from :func:`_clone_optimizer_state` when one exists.
+
+    Args:
+        optimizer: The optimizer to restore.
+        state: The snapshot, or ``None`` to leave the optimizer unchanged.
+
+    Returns:
+        None. Mutates ``optimizer``.
+    """
+
+    if state is None:
+        return
+    optimizer.load_state_dict(state)
+
+
+def _load_inherited_optimizer_state(
+    genome: CircuitGenome,
+    optimizer: torch.optim.Optimizer,
+    hp: SimpleNamespace,
+) -> None:
+    """Loads eligible inherited Adam state onto ``optimizer`` when requested.
+
+    Args:
+        genome: The child being trained. Eligible state, if any, is on
+            ``genome.inherited_optimizer_state``.
+        optimizer: The freshly built Adam optimizer.
+        hp: Resolved hyperparameters.
+
+    Returns:
+        None. Mutates ``optimizer`` when inherited state is present and valid.
+    """
+
+    if getattr(hp, "optimizer_inheritance", "fresh") != "adam":
+        return
+    inherited = getattr(genome, "inherited_optimizer_state", None)
+    if not isinstance(inherited, dict):
+        inherited = genome.metadata.get("inherited_optimizer_state")
+    if not isinstance(inherited, dict):
+        return
+    from src.evolution.optimizer_inheritance import apply_inherited_state
+
+    apply_inherited_state(genome, optimizer, inherited, hp)
+
+
+def _count_environment_steps(genome: CircuitGenome) -> float:
+    """Sums evaluation and training environment steps recorded on ``genome``.
+
+    Args:
+        genome: The trained genome.
+
+    Returns:
+        The total number of environment transitions used to train and score it.
+    """
+
+    total = 0.0
+    for evaluation in genome.metadata.get("evaluation_episode_metrics") or []:
+        total += float(evaluation.get("environment_steps", 0.0))
+    for episode in genome.metadata.get("training_episode_metrics") or []:
+        if "rollout_transitions" in episode:
+            total += float(episode["rollout_transitions"])
+        elif "environment_steps" in episode:
+            total += float(episode["environment_steps"])
+    return total
+
+
+def _forward_position(env: gym.Env, info: dict[str, Any] | None = None) -> float | None:
+    """Reads a forward position from a MuJoCo env or its step info.
+
+    Args:
+        env: The environment after ``reset`` or ``step``.
+        info: The Gymnasium info dict from the last ``step``, if any.
+
+    Returns:
+        The x-position when the environment exposes one, otherwise ``None``.
+    """
+
+    if isinstance(info, dict) and info.get("x_position") is not None:
+        return float(info["x_position"])
+    unwrapped = getattr(env, "unwrapped", env)
+    data = getattr(unwrapped, "data", None)
+    qpos = getattr(data, "qpos", None)
+    if qpos is not None and len(qpos) > 0:
+        return float(qpos[0])
+    return None
 
 
 def discounted_returns(rewards: list[float], gamma: float) -> Tensor:
@@ -826,7 +986,7 @@ class ReinforcementLearningTrainer(ABC):
             ``--eval_episodes``, ``--eval_policy``, ``--max_steps``,
             ``--gamma``, ``--learning_rate``/``-lr``, ``--entropy_coef``,
             ``--value_coef``, ``--eval_seed``, ``--training_seed``, ``--log_every``,
-            ``--ema_alpha`` and ``--improvement_cutoff``.
+            ``--ema_alpha``, ``--improvement_cutoff`` and ``--lr_warmup_updates``.
         """
 
         parser.add_argument(
@@ -944,6 +1104,16 @@ class ReinforcementLearningTrainer(ABC):
             type=int,
             default=30,
             help="Stop training a genome after this many episodes without an improved evaluation return.",
+        )
+
+        parser.add_argument(
+            "--lr_warmup_updates",
+            type=int,
+            default=0,
+            help=(
+                "Linearly warm the Adam learning rate from 0 to --learning_rate over "
+                "this many optimizer updates; 0 (the default) starts at the full rate."
+            ),
         )
 
     # -- hooks for subclasses -------------------------------------------------
@@ -1221,7 +1391,8 @@ class ReinforcementLearningTrainer(ABC):
                 action.
 
         Returns:
-            The per-episode returns.
+            The per-episode returns. Episode lengths, environment steps, and
+            forward displacement are stored on ``self._last_eval_stats``.
         """
 
         n_episodes = (
@@ -1229,6 +1400,9 @@ class ReinforcementLearningTrainer(ABC):
         )
 
         returns: list[float] = []
+        lengths: list[float] = []
+        displacements: list[float] = []
+        environment_steps = 0
         for episode in range(n_episodes):
             env = environment.make()
             # a seed range kept disjoint from training's; see
@@ -1239,6 +1413,9 @@ class ReinforcementLearningTrainer(ABC):
                 torch.Generator().manual_seed(episode_seed) if stochastic else None
             )
             episode_return = 0.0
+            steps = 0
+            start_x = _forward_position(env)
+            last_x = start_x
             for _ in range(hp.max_steps):
                 action = select_action(
                     genome,
@@ -1247,13 +1424,28 @@ class ReinforcementLearningTrainer(ABC):
                     stochastic=stochastic,
                     generator=generator,
                 )
-                observation, reward, terminated, truncated, _ = env.step(action)
+                observation, reward, terminated, truncated, info = env.step(action)
                 episode_return += float(reward)
+                steps += 1
+                position = _forward_position(env, info)
+                if position is not None:
+                    last_x = position
                 if terminated or truncated:
                     break
             env.close()
             returns.append(episode_return)
+            lengths.append(float(steps))
+            environment_steps += steps
+            if start_x is not None and last_x is not None:
+                displacements.append(float(last_x) - float(start_x))
 
+        self._last_eval_stats = {
+            "episode_length_mean": float(np.mean(lengths)) if lengths else 0.0,
+            "environment_steps": float(environment_steps),
+            "forward_displacement_mean": (
+                float(np.mean(displacements)) if displacements else None
+            ),
+        }
         return returns
 
     @torch.no_grad()
@@ -1280,7 +1472,9 @@ class ReinforcementLearningTrainer(ABC):
             ``best_episode_return`` for the selected regime. Under
             ``eval_policy="both"`` it also carries ``greedy_return_mean`` and
             ``stochastic_return_mean``, with the greedy regime providing the
-            selected values.
+            selected values. Also records ``episode_length_mean``,
+            ``environment_steps``, and ``forward_displacement_mean`` when the
+            environment exposes a forward position.
 
         Raises:
             ValueError: If ``hp.eval_policy`` is rejected by
@@ -1314,6 +1508,13 @@ class ReinforcementLearningTrainer(ABC):
                 results[f"{regime}_return_mean"] = (
                     float(np.mean(regime_returns)) if regime_returns else 0.0
                 )
+
+        stats = getattr(self, "_last_eval_stats", {})
+        results["episode_length_mean"] = float(stats.get("episode_length_mean", 0.0))
+        results["environment_steps"] = float(stats.get("environment_steps", 0.0))
+        displacement = stats.get("forward_displacement_mean")
+        if displacement is not None:
+            results["forward_displacement_mean"] = float(displacement)
 
         return results
 
@@ -1429,6 +1630,12 @@ class ReinforcementLearningTrainer(ABC):
         best_training_metrics = dict(initial_training_metrics)
         best_episode = 0
         genome.metadata["best_episode"] = best_episode
+        birth_state = genome.clone_state_dict()
+        genome.checkpoint_states = {
+            "birth": birth_state,
+            "last": birth_state,
+            "selected": birth_state,
+        }
 
         if n_trainable == 0 or hp.episodes <= 0:
             # nothing connected to the loss to optimize, or no training asked
@@ -1441,11 +1648,20 @@ class ReinforcementLearningTrainer(ABC):
                 logger.info("training for 0 episodes; evaluating only.")
             genome.metadata["best_training_metrics"] = best_training_metrics
             genome.metadata["best_validation_metrics"] = initial_evaluation
+            genome.metadata["parameter_change"] = block_parameter_change(
+                birth_state, birth_state
+            )
+            genome.metadata["environment_steps"] = float(
+                initial_evaluation.get("environment_steps", 0.0)
+            )
             return
 
         optimizer = torch.optim.Adam(
             trainable_parameters, lr=hp.learning_rate, weight_decay=0.0
         )
+        _install_learning_rate_warmup(optimizer, hp)
+        _load_inherited_optimizer_state(genome, optimizer, hp)
+        best_optimizer_state = _clone_optimizer_state(optimizer)
 
         recent_returns: list[float] = []
         # Exponential moving average of episode returns, reported as the
@@ -1478,6 +1694,7 @@ class ReinforcementLearningTrainer(ABC):
 
             episode_metrics = {"episode": episode, "return": episode_return}
             episode_metrics.update(info)
+            episode_metrics["gradient_norms"] = block_gradient_norms(genome)
             genome.metadata["training_episode_metrics"].append(episode_metrics)
 
             if (episode % eval_every == 0) or (episode == hp.episodes):
@@ -1506,6 +1723,7 @@ class ReinforcementLearningTrainer(ABC):
                     best_return = evaluation["return_mean"]
                     best_evaluation = evaluation
                     best_state = genome.clone_state_dict()
+                    best_optimizer_state = _clone_optimizer_state(optimizer)
                     best_episode = episode
                     # the training returns as of these weights, not as of the
                     # (discarded) weights training ends with
@@ -1526,13 +1744,31 @@ class ReinforcementLearningTrainer(ABC):
                     )
                     break
 
+        last_state = genome.clone_state_dict()
         # restore the best-evaluated weights (the inherited ones if training
         # never improved on them) into the genome
         genome.set_state_dict(best_state)
+        _restore_optimizer_state(optimizer, best_optimizer_state)
 
+        genome.checkpoint_states = {
+            "birth": birth_state,
+            "last": last_state,
+            "selected": best_state,
+        }
+        genome.optimizer_checkpoint = best_optimizer_state
         genome.metadata["best_episode"] = best_episode
         genome.metadata["best_training_metrics"] = best_training_metrics
         genome.metadata["best_validation_metrics"] = best_evaluation
+        genome.metadata["parameter_change"] = block_parameter_change(
+            birth_state, best_state
+        )
+        last_gradients = None
+        if genome.metadata["training_episode_metrics"]:
+            last_gradients = genome.metadata["training_episode_metrics"][-1].get(
+                "gradient_norms"
+            )
+        genome.metadata["gradient_norms"] = last_gradients
+        genome.metadata["environment_steps"] = _count_environment_steps(genome)
 
         # Leave the genome with no active dropout so the returned/serialized
         # policy runs the complete evolved circuit.

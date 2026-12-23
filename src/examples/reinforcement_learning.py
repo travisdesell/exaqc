@@ -304,6 +304,9 @@ def main() -> None:
             "log_every": args.log_every,
             "ema_alpha": args.ema_alpha,
             "improvement_cutoff": args.improvement_cutoff,
+            "lr_warmup_updates": args.lr_warmup_updates,
+            "optimizer_inheritance": args.optimizer_inheritance,
+            "optimizer_state_variant": args.optimizer_state_variant,
         }
 
         # -----------------------------------------------------------------
@@ -389,10 +392,18 @@ def main() -> None:
             task_target=args.env,
             restarting=restart_state is not None,
             inheritance_mode=args.inheritance_mode,
+            optimizer_inheritance=args.optimizer_inheritance,
+            optimizer_state_variant=args.optimizer_state_variant,
         )
 
         if restart_state is not None:
             restart.resume(search, restart_state, args)
+        elif search.archive is not None:
+            from src.evolution.policy_diagnostics import collect_frozen_observations
+
+            search.archive.set_run_info(
+                frozen_observations=collect_frozen_observations(environment)
+            )
 
         return search
 

@@ -56,8 +56,9 @@ _METRIC_SERIES = re.compile(r"_(epoch|episode)_metrics$")
 #: per-genome timing columns (:data:`TIMING_COLUMNS`) and the ``master_timing``
 #: table. Version 7 replaced ``final_metrics`` with the training-metric
 #: projections and added the inherited weights' fitness
-#: (:data:`PROJECTION_COLUMNS` and :data:`INITIAL_FITNESS_COLUMNS`).
-ARCHIVE_FORMAT_VERSION = 7
+#: (:data:`PROJECTION_COLUMNS` and :data:`INITIAL_FITNESS_COLUMNS`). Version 8
+#: added birth, last, and optimizer sidecar members beside the heritable genome.
+ARCHIVE_FORMAT_VERSION = 8
 
 #: Per-genome timing summary columns, added in archive format 6: how long the
 #: evaluating worker waited for the genome, how long the master took to generate
@@ -411,6 +412,45 @@ def learned_checkpoint_member_name(genome_number: int) -> str:
     """
 
     return f"learned/genome_{genome_number}.json"
+
+
+def birth_checkpoint_member_name(genome_number: int) -> str:
+    """Returns the archive member name of a birth-weight checkpoint.
+
+    Args:
+        genome_number: The genome the checkpoint belongs to.
+
+    Returns:
+        The member path, e.g. ``birth/genome_12.json``.
+    """
+
+    return f"birth/genome_{genome_number}.json"
+
+
+def last_checkpoint_member_name(genome_number: int) -> str:
+    """Returns the archive member name of a last-evaluation checkpoint.
+
+    Args:
+        genome_number: The genome the checkpoint belongs to.
+
+    Returns:
+        The member path, e.g. ``last/genome_12.json``.
+    """
+
+    return f"last/genome_{genome_number}.json"
+
+
+def optimizer_state_member_name(genome_number: int) -> str:
+    """Returns the archive member name of a synchronized Adam checkpoint.
+
+    Args:
+        genome_number: The genome the state belongs to.
+
+    Returns:
+        The member path, e.g. ``optimizer/genome_12.json``.
+    """
+
+    return f"optimizer/genome_{genome_number}.json"
 
 
 def resolve_archive_path(path: str) -> str:
@@ -1450,6 +1490,7 @@ class GenomeArchive:
         insertion: int,
         island: int | None = None,
         learned_checkpoint: dict[str, Any] | None = None,
+        sidecars: dict[str, Any] | None = None,
     ) -> bool:
         """Stores an evaluated genome, its summary row and its parent links.
 
@@ -1467,6 +1508,9 @@ class GenomeArchive:
                 heritable genome, which is the Lamarckian and Darwinian case
                 and the whole genome for archives written before checkpoints
                 existed.
+            sidecars: Optional birth, last, and optimizer payloads stored as
+                ``birth/genome_<n>.json``, ``last/genome_<n>.json``, and
+                ``optimizer/genome_<n>.json``.
 
         Returns:
             True if the genome was stored, False if the write was given up on
@@ -1584,6 +1628,29 @@ class GenomeArchive:
                         int(time.time()),
                         len(checkpoint_data),
                         _encode_member(checkpoint_data),
+                    ),
+                )
+            sidecar_members = {
+                "birth_checkpoint": birth_checkpoint_member_name(genome_number),
+                "last_checkpoint": last_checkpoint_member_name(genome_number),
+                "optimizer_state": optimizer_state_member_name(genome_number),
+            }
+            for key, member_name in sidecar_members.items():
+                payload = None if sidecars is None else sidecars.get(key)
+                if not isinstance(payload, dict):
+                    continue
+                encoded = json.dumps(payload, ensure_ascii=False, indent=4).encode(
+                    "utf-8"
+                )
+                connection.execute(
+                    "INSERT OR REPLACE INTO sqlar(name, mode, mtime, sz, data) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        member_name,
+                        _SQLAR_FILE_MODE,
+                        int(time.time()),
+                        len(encoded),
+                        _encode_member(encoded),
                     ),
                 )
             connection.execute(
@@ -2453,6 +2520,60 @@ class GenomeArchive:
             (learned_checkpoint_member_name(int(genome_number)),),
         ).fetchone()
         return row is not None
+
+    def _get_optional_member(self, member_name: str) -> dict[str, Any] | None:
+        """Reads one optional JSON archive member.
+
+        Args:
+            member_name: The sqlar member path.
+
+        Returns:
+            The decoded dict, or ``None`` when the member is absent.
+        """
+
+        row = self.connection.execute(
+            "SELECT sz, data FROM sqlar WHERE name = ?",
+            (member_name,),
+        ).fetchone()
+        if row is None:
+            return None
+        return json.loads(_decode_member(row[0], row[1]))
+
+    def get_birth_checkpoint(self, genome_number: int) -> dict[str, Any] | None:
+        """Reads the birth-weight checkpoint stored for a genome.
+
+        Args:
+            genome_number: The genome to look up.
+
+        Returns:
+            The serialized birth genome, or ``None`` when none was stored.
+        """
+
+        return self._get_optional_member(birth_checkpoint_member_name(int(genome_number)))
+
+    def get_last_checkpoint(self, genome_number: int) -> dict[str, Any] | None:
+        """Reads the last-evaluation checkpoint stored for a genome.
+
+        Args:
+            genome_number: The genome to look up.
+
+        Returns:
+            The serialized last checkpoint, or ``None`` when none was stored.
+        """
+
+        return self._get_optional_member(last_checkpoint_member_name(int(genome_number)))
+
+    def get_optimizer_state(self, genome_number: int) -> dict[str, Any] | None:
+        """Reads the synchronized Adam checkpoint stored for a genome.
+
+        Args:
+            genome_number: The genome to look up.
+
+        Returns:
+            The serialized optimizer state, or ``None`` when none was stored.
+        """
+
+        return self._get_optional_member(optimizer_state_member_name(int(genome_number)))
 
     def iter_genome_dicts(self) -> Iterator[tuple[int, dict[str, Any]]]:
         """Iterates over every stored genome in genome-number order.

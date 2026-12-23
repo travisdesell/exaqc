@@ -191,10 +191,14 @@ def load(out_dir: str) -> RestartState:
                 "could reuse one for a different gate. Start a new run instead."
             )
 
-        population = [
-            CircuitGenome.from_dict(reader.get_genome_dict(number))
-            for number in reader.population_at()
-        ]
+        population = []
+        for number in reader.population_at():
+            genome = CircuitGenome.from_dict(reader.get_genome_dict(number))
+            optimizer_state = reader.get_optimizer_state(number)
+            if optimizer_state is not None:
+                genome.sidecars["optimizer_state"] = optimizer_state
+                genome.optimizer_checkpoint_json = optimizer_state
+            population.append(genome)
         best_genome = _best_by(reader, "loss", "ASC")
         target_metric_best = _best_by(reader, "target_metric", "DESC")
         cleared_islands = _cleared_islands(reader)
@@ -305,6 +309,10 @@ def restart_arguments(
     # argument would: changing mode is a different experiment.
     if "inheritance_mode" not in values:
         values["inheritance_mode"] = LAMARCKIAN
+    if "optimizer_inheritance" not in values:
+        values["optimizer_inheritance"] = "fresh"
+    if "optimizer_state_variant" not in values:
+        values["optimizer_state_variant"] = "full"
     given = vars(args)
     for name, value in given.items():
         if name in OVERRIDABLE_ARGUMENTS or name not in values:

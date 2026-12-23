@@ -9,6 +9,12 @@ from collections.abc import Callable
 from typing import Any
 
 from src.circuits.circuit import CircuitGenome
+from src.evolution.checkpoint_snapshots import (
+    OPTIMIZER_STATE_KEY,
+    attach_checkpoint_sidecars,
+    copy_sidecars,
+    stamp_child_scores,
+)
 from src.evolution.learning_inheritance import (
     BALDWINIAN,
     DARWINIAN,
@@ -19,6 +25,7 @@ from src.evolution.learning_inheritance import (
     require_inheritance_mode,
     transfer_evaluation_results,
 )
+from src.evolution.optimizer_inheritance import serialize_optimizer_checkpoint
 
 
 class Objective(ABC):
@@ -158,6 +165,9 @@ def evaluate_genome(
         phenotype = clone_complete_genome(genome)
         _run_objective(objective, phenotype, rank)
         transfer_evaluation_results(phenotype, genome)
+        _store_evaluation_sidecars(phenotype)
+        copy_sidecars(phenotype, genome)
+        stamp_child_scores(genome)
         return learned_checkpoint_dict(phenotype)
 
     if inheritance_mode == DARWINIAN:
@@ -167,8 +177,30 @@ def evaluate_genome(
         finally:
             restore()
         genome.metadata["inheritance_mode"] = DARWINIAN
+        _store_evaluation_sidecars(genome)
+        stamp_child_scores(genome)
         return None
 
     _run_objective(objective, genome, rank)
     genome.metadata["inheritance_mode"] = LAMARCKIAN
+    _store_evaluation_sidecars(genome)
+    stamp_child_scores(genome)
     return None
+
+
+def _store_evaluation_sidecars(genome: CircuitGenome) -> None:
+    """Serializes RL checkpoint snapshots and optional Adam state onto ``genome``.
+
+    Args:
+        genome: The genome the trainer updated.
+
+    Returns:
+        None. Sets ``genome.sidecars`` when the trainer recorded snapshots.
+    """
+
+    attach_checkpoint_sidecars(genome)
+    optimizer_state = getattr(genome, "optimizer_checkpoint", None)
+    if isinstance(optimizer_state, dict):
+        genome.sidecars[OPTIMIZER_STATE_KEY] = serialize_optimizer_checkpoint(
+            genome, optimizer_state
+        )
