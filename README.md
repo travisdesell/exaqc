@@ -55,6 +55,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [Working with a run's archive](#working-with-a-runs-archive)
 - [Examples](#examples)
   - [classification](#classification)
+    - [Cluster classification jobs](#cluster-classification-jobs)
   - [teacher](#teacher)
   - [reinforcement_learning](#reinforcement_learning)
     - [Cluster island jobs](#cluster-island-jobs)
@@ -1016,6 +1017,50 @@ runs the non-vision datasets locally, configured by the
 | `EPOCHS` | `30` | `--epochs` |
 | `IMPROVEMENT_CUTOFF` | `3` | `--improvement_cutoff` |
 | `BATCH_SIZE` | `3` | `--batch_size` |
+
+#### Cluster classification jobs
+
+[`scripts/submit_exaqc_classification_jobs.sh`](./scripts/submit_exaqc_classification_jobs.sh)
+queues one Slurm job per run of
+[`scripts/exaqc_classification_job.sh`](./scripts/exaqc_classification_job.sh).
+Each job is a classification search on `breast_cancer`, `mnist`, or `cifar10`.
+`POPULATION` selects `steady_state_speciation`, `islands`, or `steady_state`.
+Dataset defaults match the speciation study profiles: breast cancer uses 8/1
+qubits, linear/clipped encoding, `ry` input, 30 epochs, batch 3, and learning
+rate `0.005`; MNIST uses 8/8 qubits, linear/linear encoding, `ry` input, 20
+epochs, batch 64, learning rate `0.001`, and validation fraction `1/6`;
+CIFAR-10 uses 8/8 qubits, CNN/linear encoding, `ry` input, 20 epochs, batch 64,
+learning rate `0.001`, validation fraction `0.2`, and
+`configs/mnist_cnn_2.json`. Speciation jobs pass `--w_encoder`, `--w_circuit`,
+and `--w_decoder`. Jobs use Slurm account `examm-rnn` on partition `tigris`,
+write under `/home/os9660/exaqc`, and activate `/home/os9660/envs/exaqc`.
+
+```
+sh scripts/submit_exaqc_classification_jobs.sh 1 5 all mnist
+POPULATION=islands sh scripts/submit_exaqc_classification_jobs.sh 1 1 pilot cifar10
+POPULATION=steady_state sh scripts/submit_exaqc_classification_jobs.sh 1 1 control breast_cancer
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `POPULATION` | `steady_state_speciation` | Population sub-command: `islands`, `steady_state`, or `steady_state_speciation` |
+| `MAX_POPULATION_SIZE` | `100` | `--max_population_size` (`steady_state` and `steady_state_speciation`) |
+| `MAX_SPECIES_SIZE` | `10` | `--max_species_size` (`steady_state_speciation` only) |
+| `POPULATION_CUTOFF` | unset | `--population_cutoff` (`steady_state_speciation` only) |
+| `SPECIES_THRESHOLD` | `3.0` | `--species_threshold` (`steady_state_speciation` only; must be `> 0`) |
+| `CIRCUIT_DISTANCE` | `both` | `--circuit_distance`: `structure`, `weights`, or `both` |
+| `W_ENCODER` / `W_CIRCUIT` / `W_DECODER` | `1/3` / `1/3` / `1/3` | `--w_encoder` / `--w_circuit` / `--w_decoder` |
+| `INTER_SPECIES_PARENT_RATE` | `0.1` | `--inter_species_parent_rate` |
+| `N_ISLANDS` / `MAX_ISLAND_SIZE` | `20` / `5` | `--n_islands` / `--max_island_size` (`islands` only) |
+| `TOPOLOGY` | `2d_mesh 4 5` | `--topology` and its arguments, as one quoted value (`islands` only) |
+| `NUMBER_GENOMES` | `5000` | `--number_genomes` |
+| `INITIALIZER` | `empty` | `--initializer`: `empty` or `entangled` |
+| `STARTUP_MUTATION_STRATEGY` | `uniform 1 5` | `--startup_mutation_strategy` |
+| `TRAINING_SAMPLES` / `VALIDATION_SAMPLES` | unset | `--training_samples` / `--validation_samples` |
+| `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
+| `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
+| `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
+| `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
 
 ### [`teacher`](./src/examples/teacher.py)
 
