@@ -60,6 +60,7 @@ classical layers train together with ordinary backpropagation and the standard P
   - [reinforcement_learning](#reinforcement_learning)
     - [Cluster island jobs](#cluster-island-jobs)
     - [Cluster speciation jobs](#cluster-speciation-jobs)
+    - [Cluster steady-state jobs](#cluster-steady-state-jobs)
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
   - [visualize_rl](#visualize_rl)
@@ -69,6 +70,8 @@ classical layers train together with ordinary backpropagation and the standard P
   - [classical_image_classification](#classical_image_classification)
   - [reinforcement_learning_fixed](#reinforcement_learning_fixed)
 - [Running a genome on Qiskit](#running-a-genome-on-qiskit)
+- [Analysis](#analysis)
+  - [analyze_speciation](#analyze_speciation)
 - [Reproducing 2026 PPSN results](#reproducing-2026-ppsn-results)
 - [Contributing](#contributing)
 
@@ -537,7 +540,9 @@ inclusive, so `training_epoch_metrics` starts at epoch 1. Training uses
 keeps the epoch with the lowest mean of training and validation loss, restores
 its weights at the end, and stops early after `improvement_cutoff` epochs
 without improvement. Epoch 0 competes too: if training never improves on the
-inherited weights they are kept, and `best_epoch` is `0`. With `--epochs 0` no
+inherited weights they are kept, and `best_epoch` is `0`. A state with a
+non-finite training or validation loss, or with a non-finite trainable
+parameter, is never kept. With `--epochs 0` no
 training happens at all and every genome is scored on the weights it inherited.
 Epoch 0's training and validation metrics are also kept as
 `initial_training_metrics` and `initial_validation_metrics`, and the objective
@@ -976,6 +981,11 @@ mpiexec -n 12 python3 -m src.examples.classification \
 `seeds` ([UCI](https://archive.ics.uci.edu/dataset/236/seeds)). Image:
 `mnist`, `fashion_mnist`, `cifar10` (via
 [torchvision](https://docs.pytorch.org/vision/stable/datasets.html)).
+Breast cancer uses a stratified 70/15/15 train/validation/test split. Min-max
+and z-score statistics are fit on the training rows and applied unchanged to
+validation and test. The search sees only training and validation; the reserved
+test rows are scored with [`evaluate`](#evaluate). The other tabular datasets
+keep an 80/20 train/validation split, with min-max fit on the full table.
 
 | Argument | Default | Description |
 |---|---|---|
@@ -1357,6 +1367,45 @@ W_ENCODER=0.2 W_CIRCUIT=0.6 W_DECODER=0.2 CIRCUIT_DISTANCE=both sh scripts/submi
 | `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
 | `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
 
+#### Cluster steady-state jobs
+
+[`scripts/submit_exaqc_steady_state_rl_jobs.sh`](./scripts/submit_exaqc_steady_state_rl_jobs.sh)
+queues one Slurm job per run of
+[`scripts/exaqc_steady_state_rl_job.sh`](./scripts/exaqc_steady_state_rl_job.sh).
+Each job is an ungrouped `steady_state` reinforcement-learning search. Trainer
+defaults match the island and speciation jobs: `--algo ppo --learning_rate 0.0005
+--rollout_steps 2048 --max_steps 1000 --entropy_coef 0.015 --episodes 20
+--eval_episodes 30 --eval_seed 1000 --ema_alpha 0.1 --log_every 1
+--improvement_cutoff 5 --train_vs_validation_bias 0.0 -qim u3 -qom probs
+--mutation_strategy uniform 1 5 --parent_strategy uniform 2 5`. The default
+capacity is 100 genomes, the speciation-study starting `P`. Jobs use Slurm
+account `examm-rnn` on partition `tigris`, write under `/home/os9660/exaqc`,
+and activate `/home/os9660/envs/exaqc`. Capacity is part of the archive name,
+so two population sizes do not resume each other.
+
+```
+sh scripts/submit_exaqc_steady_state_rl_jobs.sh 1 5 control cartpole 4 3
+MAX_POPULATION_SIZE=100 NUMBER_GENOMES=5000 sh scripts/submit_exaqc_steady_state_rl_jobs.sh 1 10 f hopper 4 3
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_POPULATION_SIZE` | `100` | `--max_population_size` |
+| `EPISODES` | `20` | `--episodes`; 0 scores inherited weights without training |
+| `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
+| `LOG_EVERY` | `1` | `--log_every` |
+| `NUMBER_GENOMES` | `10000` | `--number_genomes` |
+| `EVAL_SEED` | `1000` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+| `USE_ONLY` | `rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz` | `--use_only`, as one quoted value |
+| `INITIALIZER` | `empty` | `--initializer`: `empty` or `entangled` |
+| `STARTUP_MUTATION_STRATEGY` | unset | `--startup_mutation_strategy`, as one quoted value such as `uniform 2 5`. Unset keeps `--mutation_strategy` during initialization |
+| `HEALTHY_REWARD` | unset | `--healthy_reward` for hopper, walker2d, ant, humanoid |
+| `ARCHIVE_DIR` | `/home/os9660/exaqc/genome_archives` | Directory each run's archive is written under |
+| `LOG_DIR` | `/home/os9660/exaqc/logs/exaqc_test` | Slurm stdout and stderr |
+| `SLURM_ACCOUNT` / `SLURM_PARTITION` | `examm-rnn` / `tigris` | Override the job script's `#SBATCH -A` / `-p` |
+| `TIME_LIMIT` | `1-00:00:00` | Slurm `-t` |
+| `DRY_RUN` | unset | When set, print the `sbatch` lines instead of submitting |
+
 ### [`refine_genome`](./src/examples/refine_genome.py)
 
 Reloads one saved genome and trains it further — useful for giving the best
@@ -1393,11 +1442,15 @@ Genomes saved before task recording are refused with an explanatory message.
 
 ### [`evaluate`](./src/examples/evaluate.py)
 
-Scores a saved classification genome on an image dataset's official test split
-(the search itself only ever sees training and validation data).
+Scores a saved classification genome on the held-out test split
+(the search itself only ever sees training and validation data). Image datasets
+use the official test split. Breast cancer uses the reserved 15% rows of the
+stratified 70/15/15 split, with the same `--seed` and `--normalization` as the
+search.
 
 ```
 python3 -m src.examples.evaluate --archive ./artifacts/mnist --genome_number 42 --dataset mnist
+python3 -m src.examples.evaluate --archive ./artifacts/breast_cancer --genome_number 42 --dataset breast_cancer
 ```
 
 | Argument | Default | Description |
@@ -1405,10 +1458,12 @@ python3 -m src.examples.evaluate --archive ./artifacts/mnist --genome_number 42 
 | `--genome_json` | *one of `--genome_json` / `--archive` is required* | Genome JSON |
 | `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
 | `--genome_number` | — | Genome to load from `--archive` (required with it) |
-| `--dataset` | *required* | `mnist`, `fashion_mnist`, `cifar10` |
-| `--data_dir` | `data` | Dataset location |
+| `--dataset` | *required* | `mnist`, `fashion_mnist`, `cifar10`, `breast_cancer` |
+| `--data_dir` | `data` | Dataset location (image datasets) |
 | `--batch_size` | `32` | Evaluation batch size |
-| `--download_dataset` | on | Download if missing |
+| `--download_dataset` | on | Download if missing (image datasets) |
+| `--seed` | `0` | Breast-cancer split seed; ignored for image datasets |
+| `--normalization` | `minmax` | Breast-cancer normalization: `none`, `zscore`, `minmax`; ignored for image datasets |
 
 ### [`visualize_rl`](./src/examples/visualize_rl.py)
 
@@ -1914,6 +1969,40 @@ Leaving out `--backend` picks the least busy device. By default the rollout
 replays the genome's recorded evaluation seed and `max_steps`, so its return is
 directly comparable to the simulator's; `--seed` and `--max_steps` override
 them. Each script takes `--help` for its full argument list.
+
+---
+
+## Analysis
+
+### [`analyze_speciation`](./src/analysis/analyze_speciation.py)
+
+Reads one speciation-study archive and reports threshold replay, finalist
+selection, occupancy, diversity, discard reasons, training work, and optional
+species agreement and held-out scoring.
+
+```
+python3 -m src.analysis.analyze_speciation --archive ./run --budget 5000 \
+    --species_threshold 3.0 --circuit_distance both --agreement_mode structure
+python3 -m src.analysis.analyze_speciation --archive ./run --score --rl_episodes 100
+```
+
+| Argument | Default | Description |
+|---|---|---|
+| `--archive` | *required* | A run's `genomes.sqlar`, or the run directory holding it |
+| `--budget` | `5000` | Completed evaluations to analyze, in insertion order |
+| `--species_threshold` | `3.0` | Replay join threshold \(T\) |
+| `--circuit_distance` | `both` | Replay mode: `structure`, `weights`, or `both` |
+| `--max_population_size` | `100` | Replay population capacity \(P\) |
+| `--max_species_size` | `10` | Replay per-species cap \(S\) |
+| `--w_encoder` / `--w_circuit` / `--w_decoder` | `1/3` each | Replay distance weights |
+| `--window_start` / `--window_end` | `1001` / `1500` | Calibration window for median occupancy and species count |
+| `--agreement_mode` | unset | Second replay mode for species agreement |
+| `--agreement_threshold` | unset | Second replay threshold; defaults to `--species_threshold` |
+| `--score` | off | Score the selected finalist on the held-out protocol |
+| `--data_dir` | `data` | Classification dataset directory |
+| `--download_dataset` | on | Download missing image datasets |
+| `--rl_episodes` | `100` | Held-out RL episodes when `--score` is set |
+| `--output` | stdout | Write the JSON report to this path |
 
 ---
 
