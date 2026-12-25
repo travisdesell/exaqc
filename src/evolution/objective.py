@@ -36,6 +36,9 @@ def evaluate_genome(
     from the same host; ``evaluation_seconds`` is measured with a monotonic clock
     and is reliable everywhere.
 
+    Training writes its weights onto ``genome``. Those are the parameters the
+    population keeps and that later mutation and crossover copy.
+
     Args:
         objective: The objective that trains and evaluates the genome.
         genome: The genome to evaluate.

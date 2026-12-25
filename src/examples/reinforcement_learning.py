@@ -379,6 +379,8 @@ def main() -> None:
             initial_decoder=initial_decoder,
             hyperparameters=hyperparameters,
             mutation_strategy=args.mutation_strategy,
+            startup_mutation_strategy=args.startup_mutation_strategy,
+            initializer=args.initializer,
             parent_strategy=args.parent_strategy,
             binary_crossover_rate=args.binary_crossover_rate,
             n_ary_crossover_rate=args.n_ary_crossover_rate,

@@ -16,15 +16,26 @@
 # The resource requests below are defaults for a single run; the submitting
 # script overrides -J, -o and -e so each run is named and logged separately.
 #
+# Trainer and circuit defaults match scripts/exaqc_speciation_rl_job.sh so an
+# island run and a speciation run can be compared under the same search budget:
+# PPO, learning rate 0.0005, 20 episodes, improvement cutoff 5, 30 eval
+# episodes, log every episode, entropy 0.015, u3 / probs, mutation uniform 1 5,
+# parents uniform 2 5, eval seed 1000, train_vs_validation_bias 0. The genome
+# budget stays 10000.
+#
+# This job uses the same cluster paths as the speciation job: account examm-rnn
+# on tigris, archives and logs under /home/os9660/exaqc, and the virtualenv at
+# /home/os9660/envs/exaqc. The submitting script overrides -J, -o and -e per run.
+#
 # Optional environment variables, normally set on the submitting command line
 # (described where they are read below): HEALTHY_REWARD, EPISODES,
 # IMPROVEMENT_CUTOFF, LOG_EVERY, NUMBER_GENOMES, EVAL_SEED, USE_ONLY and DRY_RUN.
 #
 #SBATCH -J exaqc_rl
 #SBATCH -t 1-00:00:00
-#SBATCH -A neuroevolution -p tigris
-#SBATCH -o /home/tjdvse/logs/exaqc_test/output_%j.o
-#SBATCH -e /home/tjdvse/logs/exaqc_test/error_%j.e
+#SBATCH -A examm-rnn -p tigris
+#SBATCH -o /home/os9660/exaqc/logs/exaqc_test/output_%j.o
+#SBATCH -e /home/os9660/exaqc/logs/exaqc_test/error_%j.e
 #SBATCH --nodes=1
 #SBATCH --ntasks=144
 #SBATCH --ntasks-per-node=144
@@ -33,8 +44,8 @@
 
 set -eu
 
-#: Where each run's genome archive is written.
-ARCHIVE_DIR=/home/tjdvse/genome_archives
+#: Where each run's genome archive is written. ARCHIVE_DIR overrides it.
+ARCHIVE_DIR=${ARCHIVE_DIR:-/home/os9660/exaqc/genome_archives}
 
 #: The environments whose reward carries an "alive" bonus, and so accept
 #: --healthy_reward. Mirrors what
@@ -60,25 +71,25 @@ HEALTHY_REWARD=${HEALTHY_REWARD:-}
 
 #: Training episodes per genome. 0 evaluates each genome's inherited weights
 #: without training it.
-EPISODES=${EPISODES:-100}
+EPISODES=${EPISODES:-20}
 
 #: Episodes without an improved evaluation before a genome's training stops
 #: early; 0 disables early stopping.
-IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-30}
+IMPROVEMENT_CUTOFF=${IMPROVEMENT_CUTOFF:-5}
 
 #: Evaluate (and log) every this many training episodes; 1 evaluates after every
 #: episode. The cutoff is counted in episodes, so it allows
 #: IMPROVEMENT_CUTOFF / LOG_EVERY evaluations without improvement.
-LOG_EVERY=${LOG_EVERY:-5}
+LOG_EVERY=${LOG_EVERY:-1}
 
 #: Genomes the run evaluates.
 NUMBER_GENOMES=${NUMBER_GENOMES:-10000}
 
 #: Base seed for every genome's evaluation episodes and their action sampling.
-#: Unset by default, so each genome draws its own; setting it scores every genome
-#: on the same episodes with the same sampling noise. Training seeds stay random
-#: per genome either way (--training_seed is never passed).
-EVAL_SEED=${EVAL_SEED:-}
+#: Default 1000, matching the speciation job, so every genome is scored on the
+#: same episodes. Set EVAL_SEED= to draw one seed per genome instead. Training
+#: seeds stay random per genome either way (--training_seed is never passed).
+EVAL_SEED=${EVAL_SEED-1000}
 
 #: The gates the search may use, as space-separated gate method names passed to
 #: --use_only. Set USE_ONLY to search a different gate set, quoting it so the
@@ -86,6 +97,13 @@ EVAL_SEED=${EVAL_SEED:-}
 #:
 #:     USE_ONLY="rx ry rz cx" sbatch scripts/exaqc_rl_job.sh ...
 USE_ONLY=${USE_ONLY:-rx ry rz p u crx cry crz cp rxx ryy rzz cx cy cz}
+
+#: Startup circuit: empty or entangled.
+INITIALIZER=${INITIALIZER:-empty}
+
+#: Optional startup-only mutation strategy, as one quoted value such as
+#: "uniform 2 5". Unset keeps --mutation_strategy during initialization.
+STARTUP_MUTATION_STRATEGY=${STARTUP_MUTATION_STRATEGY:-}
 
 if [ $# -lt 7 ]; then
     echo "usage: $0 <env> <input_qubits> <output_qubits> <run_name> <n_islands> <max_island_size> <topology> [topology arguments...]" >&2
@@ -198,6 +216,22 @@ case "$USE_ONLY" in
 esac
 read -r -a USE_ONLY_GATES <<<"$USE_ONLY"
 
+case "$INITIALIZER" in
+    empty | entangled) ;;
+    *)
+        echo "error: INITIALIZER must be empty or entangled, but found: $INITIALIZER" >&2
+        exit 2
+        ;;
+esac
+
+STARTUP_MUTATION_ARGUMENTS=()
+if [ -n "$STARTUP_MUTATION_STRATEGY" ]; then
+    read -r -a STARTUP_MUTATION_TOKENS <<<"$STARTUP_MUTATION_STRATEGY"
+    STARTUP_MUTATION_ARGUMENTS=(
+        --startup_mutation_strategy "${STARTUP_MUTATION_TOKENS[@]}"
+    )
+fi
+
 # --topology takes any number of values, so it comes last: a flag after it would
 # be read as another one of its arguments.
 #
@@ -221,12 +255,15 @@ COMMAND=(
     # because `set -u` rejects a bare empty-array expansion on bash older than
     # 4.4, which the cluster may still be running
     ${HEALTHY_REWARD_ARGUMENTS[@]+"${HEALTHY_REWARD_ARGUMENTS[@]}"}
-    --eval_episodes 20
+    --eval_episodes 30
+    --train_vs_validation_bias 0.0
     # expands to nothing unless EVAL_SEED asked for it (written as above)
     ${EVAL_SEED_ARGUMENTS[@]+"${EVAL_SEED_ARGUMENTS[@]}"}
     --ema_alpha 0.1
     --log_every "$LOG_EVERY"
-    --mutation_strategy uniform 1 3
+    --mutation_strategy uniform 1 5
+    --initializer "$INITIALIZER"
+    ${STARTUP_MUTATION_ARGUMENTS[@]+"${STARTUP_MUTATION_ARGUMENTS[@]}"}
     --parent_strategy uniform 2 5
     -qim u3
     -qom probs
@@ -241,6 +278,10 @@ COMMAND=(
     --n_islands "$N_ISLANDS"
     --max_island_size "$MAX_ISLAND_SIZE"
     --islands_to_extinct 1
+    --genomes_before_extinction 100
+    --genomes_for_next_extinction 200
+    --intra_island_crossover_rate 0.5
+    --primary_parent best
     --topology "$@"
 )
 
@@ -254,8 +295,18 @@ fi
 
 export PMIX_MCA_psec="^munge"
 
+# Tigris CPU nodes: a CUDA build of torch still calls cuInit via autograd and
+# can segfault when no GPU is usable. Hide devices from every rank before
+# Python starts.
+export CUDA_VISIBLE_DEVICES=
+export HIP_VISIBLE_DEVICES=
+export NVIDIA_VISIBLE_DEVICES=
+
+# sbatch copies the submitter's environment, and #SBATCH uses bash -l, so
+# openmpi may already be loaded. spack refuses a second load; clear first.
+spack unload -a >/dev/null 2>&1 || true
 spack load openmpi /ttqroyz
 
-source /home/tjdvse/envs/exaqc/bin/activate
+source /home/os9660/envs/exaqc/bin/activate
 
 srun "${COMMAND[@]}"

@@ -27,6 +27,13 @@ UCI_DATASETS = {
     "seeds",
     "breast_cancer",
 }
+
+#: Breast-cancer train / validation / test fractions. The search sees train and
+#: validation; the reserved test rows are scored only after a finalist is chosen.
+BREAST_CANCER_TRAIN_FRACTION = 0.70
+BREAST_CANCER_VALIDATION_FRACTION = 0.15
+BREAST_CANCER_TEST_FRACTION = 0.15
+
 IMAGE_DATASETS = {
     "mnist",
     "fashion_mnist",
@@ -549,6 +556,170 @@ def get_uci_dataset(dataset: str) -> tuple[np.ndarray, np.ndarray]:
     raise ValueError(f"Unknown UCI dataset: {dataset}")
 
 
+def _tabular_data_spec(
+    dataset: str, n_features: int, n_labels: int
+) -> ClassificationDataSpec:
+    """Builds the specification for a tabular classification dataset.
+
+    Args:
+        dataset: Dataset name.
+        n_features: Number of input features.
+        n_labels: Number of classes.
+
+    Returns:
+        The dataset specification.
+    """
+
+    return ClassificationDataSpec(
+        name=dataset,
+        input_shape=(n_features,),
+        n_features=n_features,
+        n_labels=n_labels,
+        is_image=False,
+    )
+
+
+def _tabular_training_loader(
+    dataset: ClassificationDataset,
+    batch_size: int,
+    n_labels: int,
+) -> DataLoader:
+    """Builds a training loader, reweighting imbalanced labels.
+
+    Args:
+        dataset: Training samples.
+        batch_size: Batch size.
+        n_labels: Number of classes.
+
+    Returns:
+        The training dataloader.
+    """
+
+    training_labels = dataset.y.long()
+    label_counts = torch.bincount(training_labels, minlength=n_labels)
+    if not torch.all(label_counts == label_counts[0]):
+        label_weights = 1.0 / label_counts.clamp_min(1).float()
+        sampler = WeightedRandomSampler(
+            weights=label_weights[training_labels],
+            num_samples=len(training_labels),
+            replacement=True,
+        )
+        return DataLoader(
+            dataset,
+            batch_size=batch_size,
+            sampler=sampler,
+            num_workers=0,
+            shuffle=False,
+        )
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        num_workers=0,
+        shuffle=True,
+    )
+
+
+def _normalize_tabular_splits(
+    splits: tuple[np.ndarray, ...],
+    normalize: str,
+) -> tuple[np.ndarray, ...]:
+    """Normalizes tabular feature matrices from the training rows.
+
+    Min-max and z-score statistics are fit on ``splits[0]`` and applied
+    unchanged to every later split. Min-max values are then scaled by ``pi``.
+
+    Args:
+        splits: Feature matrices, training first.
+        normalize: One of ``none``, ``zscore``, or ``minmax``.
+
+    Returns:
+        The normalized matrices, as ``float32``.
+    """
+
+    training = splits[0]
+    if normalize == "minmax":
+        scaler = MinMaxScaler()
+        scaled = [scaler.fit_transform(training) * math.pi]
+        scaled.extend(scaler.transform(split) * math.pi for split in splits[1:])
+        return tuple(matrix.astype(np.float32) for matrix in scaled)
+    if normalize == "zscore":
+        mean = np.mean(training, axis=0)
+        std = np.std(training, axis=0)
+        return tuple(
+            ((split - mean) / (std + 1e-8)).astype(np.float32) for split in splits
+        )
+    return tuple(split.astype(np.float32) for split in splits)
+
+
+def breast_cancer_split_indices(
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Returns the stratified breast-cancer train, validation, and test indices.
+
+    The split is 70/15/15. The same ``seed`` always yields the same rows.
+
+    Args:
+        seed: Split seed.
+
+    Returns:
+        Training, validation, and test index arrays into the sklearn table.
+    """
+
+    _features, labels = get_uci_dataset("breast_cancer")
+    indices = np.arange(len(labels))
+    train_indices, held_out_indices = train_test_split(
+        indices,
+        train_size=BREAST_CANCER_TRAIN_FRACTION,
+        random_state=seed,
+        stratify=labels,
+    )
+    validation_indices, test_indices = train_test_split(
+        held_out_indices,
+        test_size=0.5,
+        random_state=seed,
+        stratify=labels[held_out_indices],
+    )
+    return (
+        np.asarray(train_indices),
+        np.asarray(validation_indices),
+        np.asarray(test_indices),
+    )
+
+
+def _breast_cancer_splits(
+    normalize: str,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Loads breast cancer and applies the reserved 70/15/15 split.
+
+    Args:
+        normalize: One of ``none``, ``zscore``, or ``minmax``.
+        seed: Split seed.
+
+    Returns:
+        Training, validation, and test features and labels, in that order.
+    """
+
+    features, labels = get_uci_dataset("breast_cancer")
+    train_indices, validation_indices, test_indices = breast_cancer_split_indices(seed)
+    x_train, x_validation, x_test = _normalize_tabular_splits(
+        (
+            features[train_indices],
+            features[validation_indices],
+            features[test_indices],
+        ),
+        normalize,
+    )
+    return (
+        x_train,
+        labels[train_indices],
+        x_validation,
+        labels[validation_indices],
+        x_test,
+        labels[test_indices],
+    )
+
+
 def get_uci_dataloaders(
     dataset: str,
     normalize: str = "minmax",
@@ -561,15 +732,20 @@ def get_uci_dataloaders(
     Using ``batch_size=1`` preserves sample-by-sample execution while retaining
     the same leading-batch-dimension contract used by image datasets.
 
+    Breast cancer uses a stratified 70/15/15 train/validation/test split and
+    ignores ``training_size``. Min-max and z-score statistics are fit on the
+    training rows only. The other tabular datasets keep the previous 80/20
+    split, with min-max fit on the full table.
+
     Args:
         dataset: UCI dataset name.
         normalize: One of ``none``, ``zscore``, or ``minmax``.
-        training_size: Fraction used for training.
+        training_size: Fraction used for training, ignored for breast cancer.
         batch_size: Batch size. Use one for per-sample execution.
         seed: Split seed.
 
     Returns:
-        Training loader, validation loader, and dataset specification.
+        Training and validation dataloaders.
 
     Raises:
         ValueError: If arguments are invalid.
@@ -578,6 +754,35 @@ def get_uci_dataloaders(
         raise ValueError("normalize must be one of 'none', 'zscore', or 'minmax'.")
     if batch_size <= 0:
         raise ValueError("batch_size must be positive.")
+
+    if dataset == "breast_cancer":
+        x_train, y_train, x_validation, y_validation, _x_test, _y_test = (
+            _breast_cancer_splits(normalize, seed)
+        )
+        n_labels = int(max(y_train.max(), y_validation.max(), 0) + 1)
+        data_spec = _tabular_data_spec(dataset, int(x_train.shape[1]), n_labels)
+        training_dataset = ClassificationDataset(x_train, y_train)
+        validation_dataset = ClassificationDataset(x_validation, y_validation)
+        training_loader = _tabular_training_loader(
+            training_dataset, batch_size, n_labels
+        )
+        validation_loader = DataLoader(
+            validation_dataset,
+            batch_size=batch_size,
+            num_workers=0,
+            shuffle=False,
+        )
+        _attach_loader_metadata(
+            training_loader,
+            labels=training_dataset.y.long(),
+            data_spec=data_spec,
+        )
+        _attach_loader_metadata(
+            validation_loader,
+            labels=validation_dataset.y.long(),
+            data_spec=data_spec,
+        )
+        return training_loader, validation_loader
 
     x, y = get_uci_dataset(dataset)
 
@@ -662,6 +867,59 @@ def get_uci_dataloaders(
     )
 
     return training_loader, validation_loader
+
+
+def get_uci_test_dataloader(
+    dataset: str,
+    normalize: str = "minmax",
+    batch_size: int = 1,
+    seed: int = 0,
+) -> DataLoader:
+    """Loads the reserved breast-cancer test split.
+
+    Args:
+        dataset: Must be ``breast_cancer``.
+        normalize: One of ``none``, ``zscore``, or ``minmax``. Statistics are
+            fit on the training rows of the same ``seed``.
+        batch_size: Test dataloader batch size.
+        seed: Split seed used by the search.
+
+    Returns:
+        The test dataloader.
+
+    Raises:
+        ValueError: If the dataset is not breast cancer or arguments are
+            invalid.
+    """
+
+    if dataset != "breast_cancer":
+        raise ValueError(
+            "Reserved tabular test rows are defined for breast_cancer only, "
+            f"received {dataset!r}."
+        )
+    if normalize not in {"none", "zscore", "minmax"}:
+        raise ValueError("normalize must be one of 'none', 'zscore', or 'minmax'.")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive.")
+
+    _x_train, y_train, _x_validation, _y_validation, x_test, y_test = (
+        _breast_cancer_splits(normalize, seed)
+    )
+    n_labels = int(max(y_train.max(), y_test.max(), 0) + 1)
+    data_spec = _tabular_data_spec(dataset, int(x_test.shape[1]), n_labels)
+    test_dataset = ClassificationDataset(x_test, y_test)
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=batch_size,
+        num_workers=0,
+        shuffle=False,
+    )
+    _attach_loader_metadata(
+        test_loader,
+        labels=test_dataset.y.long(),
+        data_spec=data_spec,
+    )
+    return test_loader
 
 
 def get_classification_dataloaders(

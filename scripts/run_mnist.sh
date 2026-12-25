@@ -16,7 +16,7 @@ mpiexec -n 4 python -m src.examples.classification \
     --epochs 20 \
     --learning_rate 0.001 \
     --number_genomes 500 \
-    --mutation_strategy uniform 1 3 \
+    --mutation_strategy uniform 1 5 \
     --parent_strategy uniform 2 3 \
     --seed 42 \
     --out_dir artifacts/mnist \

@@ -61,9 +61,12 @@ _SETTING_VARIABLES: tuple[str, ...] = (
     "NUMBER_GENOMES",
     "EVAL_SEED",
     "USE_ONLY",
+    "INITIALIZER",
+    "STARTUP_MUTATION_STRATEGY",
     "N_ISLANDS",
     "MAX_ISLAND_SIZE",
     "TIME_LIMIT",
+    "ARCHIVE_DIR",
 )
 
 
@@ -334,15 +337,17 @@ def _parsed_job_command(settings: dict[str, str] | None = None) -> Any:
 
 
 def test_search_settings_keep_their_defaults_when_unset() -> None:
-    """Unset, the job runs the same search it always has, seeds drawn per genome."""
+    """Unset, the job runs the shared study protocol with a fixed evaluation seed."""
 
     parsed = _parsed_job_command()
 
-    assert parsed.episodes == 100
-    assert parsed.improvement_cutoff == 30
-    assert parsed.log_every == 5
+    assert parsed.episodes == 20
+    assert parsed.improvement_cutoff == 5
+    assert parsed.log_every == 1
     assert parsed.number_genomes == 10000
-    assert parsed.eval_seed is None
+    assert parsed.eval_episodes == 30
+    assert parsed.eval_seed == 1000
+    assert parsed.train_vs_validation_bias == 0.0
     assert parsed.training_seed is None
     assert parsed.use_only == _DEFAULT_USE_ONLY
 
@@ -469,7 +474,7 @@ _EXPERIMENTS: tuple[tuple[str, dict[str, str], dict[str, Any]], ...] = (
     (
         "inherit_randeval",
         {"EPISODES": "0", "NUMBER_GENOMES": "200000"},
-        {"episodes": 0, "number_genomes": 200000, "eval_seed": None},
+        {"episodes": 0, "number_genomes": 200000, "eval_seed": 1000},
     ),
     (
         "inherit_fixedeval",

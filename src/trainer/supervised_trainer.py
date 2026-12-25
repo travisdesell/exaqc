@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -12,6 +13,38 @@ from torch.utils.data import DataLoader
 
 from src.circuits.circuit import CircuitGenome
 from src.dropout.quantum_dropout import sample_quantum_dropout
+
+
+def _loss_is_finite(loss: object) -> bool:
+    """Reports whether ``loss`` is a finite real number.
+
+    Args:
+        loss: A recorded training or validation loss.
+
+    Returns:
+        True when ``loss`` can be read as a finite float.
+    """
+
+    if isinstance(loss, bool) or not isinstance(loss, (int, float)):
+        return False
+    return math.isfinite(float(loss))
+
+
+def _trainable_parameters_are_finite(genome: CircuitGenome) -> bool:
+    """Reports whether every trainable parameter of ``genome`` is finite.
+
+    Args:
+        genome: The genome whose hybrid-model parameters are checked.
+            :meth:`~src.circuits.circuit.CircuitGenome.initialize_model` must
+            already have been called.
+
+    Returns:
+        True when every trainable parameter is finite.
+    """
+
+    return all(
+        bool(torch.isfinite(parameter).all()) for parameter in genome.parameters()
+    )
 
 
 class SupervisedTrainer:
@@ -293,6 +326,10 @@ class SupervisedTrainer:
         parameters, or an ``epochs`` hyperparameter of 0, is only evaluated, so
         its fitness comes from its inherited weights.
 
+        A state with a non-finite training or validation loss, or with a
+        non-finite trainable parameter, is never kept as the best epoch. Epoch 0
+        competes only when the inherited weights and their losses are finite.
+
         Only the validation history has an epoch 0: no training has happened
         before the first epoch, so ``training_epoch_metrics`` starts at epoch 1.
         The training data is still evaluated at epoch 0 (so epoch 0 can be
@@ -366,6 +403,22 @@ class SupervisedTrainer:
         genome.metadata["best_validation_metrics"] = initial_validation_metrics
         genome.metadata["best_epoch"] = best_epoch
 
+        # A non-finite inherited loss or weight cannot be the kept state. Leave
+        # best_loss at +inf so the first finite epoch can replace it.
+        inherited_state_is_finite = (
+            _loss_is_finite(initial_training_metrics["loss"])
+            and _loss_is_finite(initial_validation_metrics["loss"])
+            and _loss_is_finite(best_loss)
+            and _trainable_parameters_are_finite(genome)
+        )
+        if not inherited_state_is_finite:
+            logger.warning(
+                "Inherited weights of genome {} have a non-finite loss or "
+                "parameter; they will not be kept if a later epoch is finite.",
+                genome.genome_number,
+            )
+            best_loss = float("inf")
+
         if n_trainable_parameters == 0 or epochs <= 0:
             # nothing connected to the loss can be trained, or no training was
             # asked for: the genome's fitness is that of its inherited weights
@@ -434,7 +487,15 @@ class SupervisedTrainer:
 
             avg_loss = (validation_loss + training_loss) / 2.0
 
-            if best_loss > avg_loss:
+            # A non-finite loss or weight must not become the kept state, even
+            # when the recorded loss looks better than the current best.
+            state_is_finite = (
+                _loss_is_finite(training_loss)
+                and _loss_is_finite(validation_loss)
+                and _loss_is_finite(avg_loss)
+                and _trainable_parameters_are_finite(genome)
+            )
+            if state_is_finite and best_loss > avg_loss:
                 best_loss = avg_loss
                 best_epoch = epoch
 
@@ -445,6 +506,13 @@ class SupervisedTrainer:
                 # get a copy of the current state dict of the hybrid model, this will be
                 # all the weights
                 best_parameters = genome.clone_state_dict()
+            elif not state_is_finite:
+                logger.warning(
+                    "Epoch {} of genome {} produced a non-finite loss or "
+                    "parameter; that state will not be kept.",
+                    epoch,
+                    genome.genome_number,
+                )
             elif improvement_cutoff > 0 and epoch - best_epoch > improvement_cutoff:
                 logger.info(
                     "Stopping at epoch {} because the last improvement "

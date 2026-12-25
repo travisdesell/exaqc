@@ -29,7 +29,10 @@ import seaborn as sns
 from scipy import stats
 from typing import Any
 
-from src.utils.genome_archive import iter_run_genome_dicts
+from src.utils.genome_archive import (
+    is_unevaluated_seed,
+    iter_run_genome_dicts,
+)
 
 
 def get_group_metrics(
@@ -39,27 +42,25 @@ def get_group_metrics(
     experiment: str,
     group: str | None,
 ) -> tuple[list[int], list[int], list[float]]:
-    """
-    Parses through the given input directories for runs with the 'group' flag and then
-    generates the count statistics for mutation insertion rates. If the group flag is not
-    provided then use all input directories.
+    """Parses run directories for uniform mutation/crossover insertion rates.
 
     Every genome a run saved is read, from the run's ``genomes.sqlar`` archive or,
     for runs written before the archive existed, its ``all_genomes/`` directory.
+    The unevaluated seed stub archived for genealogy is skipped because it has
+    no fitness; it remains in the archive for ancestry.
 
     Args:
-        mutation_df: a dict for the mutation dataframe which has 'Experiment',
-            'N', and 'Rate (%)' columns, which will have rate rows appended to it.
-        crossover_df: a dict for the crossover dataframe which has 'Experiment',
-            'N', and 'Rate (%)' columns, which will have rate rows appended to it.
-        input_directories: the run directories to look through
-        experiment: the first string to glob for to select the correct directories to parse
-        group: the second string to glob for to select correct directories to parse
+        mutation_df: Mutation rate table with ``Experiment``, ``N``, and
+            ``Rate (%)`` columns; rate rows are appended in place.
+        crossover_df: Crossover rate table with the same columns; rate rows are
+            appended in place.
+        input_directories: The run directories to look through.
+        experiment: Substring a run directory must contain to be included.
+        group: Further substring filter, or ``None`` to skip that filter.
 
     Returns:
-        The best genome's number of gates, number of parameters and ``test_acc``
-        fitness for each run parsed. Rate rows are appended to ``mutation_df`` and
-        ``crossover_df`` in place.
+        Per-run best ``test_acc`` genome gate counts, parameter counts, and
+        fitness values.
     """
 
     best_n_gates_list = []
@@ -101,7 +102,8 @@ def get_group_metrics(
             crossover_total[i] = 0
 
         for genome_json, genome in iter_run_genome_dicts(directory):
-            # print(f"\t\tloading json: {genome_json}")
+            if is_unevaluated_seed(genome):
+                continue
 
             # track the best genome
             metric_value = genome["fitness"]["test_acc"]

@@ -131,12 +131,12 @@ class SteadyStatePopulation(PopulationStrategy):
         Returns:
             A single CircuitGenome from the population. If the population is empty
             it will return None. The second return value (if a genome is returned)
-            is the metadata for the generated child, which for this strategy is
-            just empty.
+            is the metadata for the generated child, including
+            ``crossover_type="mutation"`` (breeding mode for the archive).
         """
 
         if len(self.population) > 0:
-            metadata = {}
+            metadata = {"crossover_type": "mutation"}
             return random.choice(self.population), metadata
         else:
             return None, None

@@ -1,11 +1,12 @@
-"""Evaluate a saved image-classification genome on its dataset's test split.
+"""Evaluate a saved classification genome on its dataset's test split.
 
 The search only ever trains and validates genomes, so this scores one genome --
 loaded from a JSON file, or from a run's ``genomes.sqlar`` archive by its genome
-number -- on the dataset's official test split::
+number -- on the held-out test rows::
 
     python3 -m src.examples.evaluate --genome_json genome_42.json --dataset mnist
     python3 -m src.examples.evaluate --archive ./artifacts/mnist --genome_number 42 --dataset mnist
+    python3 -m src.examples.evaluate --archive ./artifacts/breast_cancer --genome_number 42 --dataset breast_cancer
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from loguru import logger
 from src.circuits.circuit import CircuitGenome
 from src.datasets.classification_loaders import (
     get_image_test_dataloader,
+    get_uci_test_dataloader,
 )
 from src.metrics.mean_class_accuracy import MeanClassAccuracy
 from src.trainer.supervised_trainer import SupervisedTrainer
@@ -29,7 +31,11 @@ from src.utils.genome_archive import (
 
 
 def main() -> None:
-    """Evaluates a saved classification genome on the official test split.
+    """Evaluates a saved classification genome on the held-out test split.
+
+    Image datasets use the official test split. Breast cancer uses the reserved
+    15% rows of the stratified 70/15/15 split, with min-max fit on the training
+    rows of ``--seed``.
 
     Returns:
         None. Logs the genome's test metrics.
@@ -42,7 +48,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--dataset",
-        choices=["mnist", "fashion_mnist", "cifar10"],
+        choices=["mnist", "fashion_mnist", "cifar10", "breast_cancer"],
         required=True,
     )
     parser.add_argument("--data_dir", default="data")
@@ -52,12 +58,26 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Split seed for breast cancer; ignored for image datasets.",
+    )
+    parser.add_argument(
+        "--normalization",
+        choices=["none", "zscore", "minmax"],
+        default="minmax",
+        help="Tabular normalization for breast cancer; ignored for image datasets.",
+    )
     args = parser.parse_args()
     check_genome_source_arguments(parser, args)
 
     try:
         serialized = load_genome_dict(
-            args.genome_json, args.archive, args.genome_number
+            args.genome_json,
+            args.archive,
+            args.genome_number,
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -65,12 +85,20 @@ def main() -> None:
     genome = CircuitGenome.from_dict(serialized)
     genome.initialize_model()
 
-    testing_loader = get_image_test_dataloader(
-        args.dataset,
-        data_dir=args.data_dir,
-        batch_size=args.batch_size,
-        download=args.download_dataset,
-    )
+    if args.dataset == "breast_cancer":
+        testing_loader = get_uci_test_dataloader(
+            args.dataset,
+            normalize=args.normalization,
+            batch_size=args.batch_size,
+            seed=args.seed,
+        )
+    else:
+        testing_loader = get_image_test_dataloader(
+            args.dataset,
+            data_dir=args.data_dir,
+            batch_size=args.batch_size,
+            download=args.download_dataset,
+        )
 
     metrics = {"mean_class_accuracy": MeanClassAccuracy(testing_loader.n_labels)}
 
