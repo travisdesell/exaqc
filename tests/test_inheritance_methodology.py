@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import torch
 
@@ -10,24 +12,37 @@ from src.evolution.checkpoint_snapshots import (
     stamp_child_scores,
     stamp_parent_scores,
 )
+from src.circuits.decoder import initialize_decoder
+from src.circuits.encoder import initialize_encoder
+from src.circuits.pennylane_gate_specifications import (
+    pennylane_gate_specifications,
+)
+from src.evolution.exaqc import EXAQC
 from src.evolution.learning_inheritance import (
+    BALDWINIAN,
     clone_complete_genome,
     pack_worker_response,
     unpack_worker_response,
 )
 from src.evolution.optimizer_inheritance import (
     apply_state_variant,
+    compatibility_key,
     require_optimizer_inheritance,
     serialize_optimizer_checkpoint,
     transfer_optimizer_state,
 )
 from src.evolution.objective import evaluate_genome
-from src.examples.replay_inheritance import build_parser as build_replay_parser
+from src.evolution.steady_state_population import SteadyStatePopulation
+from src.examples.replay_inheritance import (
+    _apply_weight_arm,
+    build_parser as build_replay_parser,
+)
 from src.examples.rescore_rl import build_parser as build_rescore_parser
 from src.objectives.reinforcement_learning_objective import (
     ReinforcementLearningObjective,
 )
 from src.trainer.ppo_trainer import PPOTrainer
+from src.trainer.reinforcement_trainer import _clone_optimizer_state
 from src.utils.genome_archive import GenomeArchive
 from tests.reinforcement_trainer_test_utils import (
     build_rl_genome,
@@ -170,14 +185,41 @@ def test_adam_inheritance_rejected_for_baldwinian() -> None:
     assert require_optimizer_inheritance("adam", "lamarckian") == "adam"
 
 
+def test_non_rl_entry_points_reject_adam_inheritance() -> None:
+    """Classification and teacher cannot turn Adam-state inheritance on."""
+
+    from src.evolution.optimizer_inheritance import require_rl_optimizer_inheritance
+
+    assert require_rl_optimizer_inheritance("fresh", "classification") == "fresh"
+    with pytest.raises(ValueError, match="reinforcement_learning"):
+        require_rl_optimizer_inheritance("adam", "classification")
+    with pytest.raises(ValueError, match="reinforcement_learning"):
+        require_rl_optimizer_inheritance("adam", "teacher")
+
+
+def _trained_optimizer_checkpoint(genome: CircuitGenome) -> dict[str, Any]:
+    """Takes one Adam step and serializes the resulting optimizer state.
+
+    Args:
+        genome: An initialized genome whose parameters will be updated.
+
+    Returns:
+        The serialized optimizer checkpoint after that step.
+    """
+
+    optimizer = torch.optim.Adam(list(genome.parameters()), lr=0.05)
+    loss = sum(parameter.sum() for parameter in genome.parameters())
+    loss.backward()
+    optimizer.step()
+    genome.optimizer_checkpoint = _clone_optimizer_state(optimizer)
+    return serialize_optimizer_checkpoint(genome, genome.optimizer_checkpoint)
+
+
 def test_clone_transfers_adam_state_and_edits_reset_quantum_state() -> None:
     """An unchanged clone keeps state; a changed angle resets the quantum tensor."""
 
     parent = _tiny_genome()
-    environment = _environment_for(parent)
-    trainer = PPOTrainer()
-    trainer.train(parent, environment)
-    checkpoint = serialize_optimizer_checkpoint(parent, parent.optimizer_checkpoint)
+    checkpoint = _trained_optimizer_checkpoint(parent)
 
     clone = clone_complete_genome(parent)
     transferred, report = transfer_optimizer_state(
@@ -198,6 +240,13 @@ def test_clone_transfers_adam_state_and_edits_reset_quantum_state() -> None:
     ]
     assert quantum_names
     assert edited_report["reset"][quantum_names[0]] == "quantum_tensor_changed"
+    classical_kept = [
+        name
+        for name in (edited_report.get("transferred") or [])
+        if not str(name).startswith("quantum_layer")
+    ]
+    assert classical_kept
+    assert edited_state is not None
 
 
 def test_crossover_resets_all_state() -> None:
@@ -289,5 +338,125 @@ def test_new_entry_point_parsers() -> None:
     replay = build_replay_parser().parse_args(
         ["--archive", "run", "--parent", "1", "--child", "2"]
     )
-    assert replay.weight_arm == "learned_both"
+    assert replay.weight_arm == "child_birth"
     assert replay.state_arm == "fresh"
+
+
+def test_missing_adam_state_is_not_serialized_as_zeros() -> None:
+    """A parent that never took an Adam step stores no manufactured moments."""
+
+    parent = _tiny_genome()
+    empty = {"state": {}, "param_groups": []}
+    checkpoint = serialize_optimizer_checkpoint(parent, empty)
+    assert checkpoint["tensors"] == {}
+
+    clone = clone_complete_genome(parent)
+    transferred, report = transfer_optimizer_state(
+        parent, clone, checkpoint, generated_by=["clone"]
+    )
+    assert transferred is None
+    assert set(report["reset"]) == {
+        name for name, _parameter in parent.hybrid_model.named_parameters()
+    }
+    assert all(reason == "missing_state" for reason in report["reset"].values())
+
+
+def test_schema_mismatch_resets_every_tensor() -> None:
+    """A child whose schema key differs from its parent keeps no Adam state."""
+
+    parent = _tiny_genome()
+    checkpoint = _trained_optimizer_checkpoint(parent)
+
+    child = clone_complete_genome(parent)
+    child.gates[0].enabled = False
+    transferred, report = transfer_optimizer_state(
+        parent, child, checkpoint, generated_by=["disable_gate"]
+    )
+    assert transferred is None
+    assert report["reset"]["*"] == "schema_mismatch"
+    assert compatibility_key(parent) != compatibility_key(child)
+
+
+def test_baldwinian_evaluation_keeps_the_new_trainer_logs() -> None:
+    """Baldwinian genomes keep environment steps, parameter change, and gradients."""
+
+    genome = _tiny_genome()
+    environment = _environment_for(genome)
+    objective = ReinforcementLearningObjective(environment, PPOTrainer())
+    evaluate_genome(objective, genome, inheritance_mode=BALDWINIAN)
+
+    assert genome.metadata["environment_steps"] > 0
+    assert "parameter_change" in genome.metadata
+    assert "gradient_norms" in genome.metadata
+
+
+def _compare_target_metric(left: CircuitGenome, right: CircuitGenome) -> int:
+    """Orders genomes by ``target_metric``, higher first.
+
+    Args:
+        left: The first genome.
+        right: The second genome.
+
+    Returns:
+        Negative when ``left`` should sort before ``right``.
+    """
+
+    left_value = float((left.fitness or {}).get("target_metric", 0.0))
+    right_value = float((right.fitness or {}).get("target_metric", 0.0))
+    return (right_value > left_value) - (right_value < left_value)
+
+
+def test_initializing_l1_child_records_a_transfer_report() -> None:
+    """An initialization child records the seed and a missing-state reset."""
+
+    search = EXAQC(
+        gate_specifications=pennylane_gate_specifications,
+        population=SteadyStatePopulation(
+            max_population_size=4, compare=_compare_target_metric
+        ),
+        objective=lambda genome: None,
+        initial_encoder=initialize_encoder(
+            target="pennylane",
+            encoding_str="linear",
+            n_inputs=4,
+            n_outputs=2,
+            quantum_input_mode="ry",
+            n_input_qubits=2,
+        ),
+        initial_decoder=initialize_decoder(
+            target="pennylane", decoding_str="linear", n_inputs=4, n_outputs=2
+        ),
+        hyperparameters={
+            "quantum_input_mode": "ry",
+            "quantum_output_mode": "probs",
+            "episodes": 1,
+            "learning_rate": 0.01,
+        },
+        mutation_strategy=["uniform", "1", "1"],
+        parent_strategy=["uniform", "2", "2"],
+        input_registers={"input": 2},
+        output_registers={"input": 2},
+        task="reinforcement_learning",
+        task_target="cartpole",
+        inheritance_mode="lamarckian",
+        optimizer_inheritance="adam",
+    )
+    child = search.generate_genome()
+    assert child.metadata["parent_genomes"] == [search.initial_genome.genome_number]
+    assert child.metadata["parent_score"] is None
+    assert child.metadata["optimizer_transfer"]["reset"]["*"] == "missing_state"
+
+
+def test_replay_default_keeps_the_child_birth_angles() -> None:
+    """The default replay arm leaves the archived child's birth angles alone."""
+
+    parent = _tiny_genome()
+    child = clone_complete_genome(parent)
+    child_angle = next(iter(child.gates[0].parameters))
+    child.gates[0].parameters[child_angle] = (
+        float(child.gates[0].parameters[child_angle]) + 0.4
+    )
+    birth_angles = [dict(gate.parameters) for gate in child.gates]
+    parent_learned = clone_complete_genome(parent)
+    _apply_weight_arm(child, parent, parent_learned, "child_birth")
+    assert [dict(gate.parameters) for gate in child.gates] == birth_angles

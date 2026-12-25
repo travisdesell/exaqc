@@ -62,6 +62,38 @@ def require_optimizer_inheritance(mode: str, inheritance_mode: str) -> str:
     return mode
 
 
+def require_rl_optimizer_inheritance(mode: str, entry_point: str) -> str:
+    """Returns ``mode`` when a non-RL entry point may use it.
+
+    Classification and teacher share the search parser, but only the RL
+    trainer loads inherited Adam state. Those entry points therefore accept
+    the default ``fresh`` setting and reject ``adam``.
+
+    Args:
+        mode: ``fresh`` or ``adam``.
+        entry_point: The module name reported in the error.
+
+    Returns:
+        ``mode``, unchanged.
+
+    Raises:
+        ValueError: If ``mode`` is unknown, or if it is ``adam``.
+    """
+
+    if mode not in OPTIMIZER_INHERITANCE_CHOICES:
+        raise ValueError(
+            f"optimizer_inheritance must be one of "
+            f"{', '.join(OPTIMIZER_INHERITANCE_CHOICES)}, but found {mode!r}"
+        )
+    if mode == ADAM_INHERITANCE:
+        raise ValueError(
+            f"{entry_point} does not load inherited Adam state; "
+            "--optimizer_inheritance adam is supported only by "
+            "reinforcement_learning"
+        )
+    return mode
+
+
 def named_trainable_parameters(genome: CircuitGenome) -> list[tuple[str, Tensor]]:
     """Returns the hybrid model's named parameters in optimizer order.
 
@@ -77,7 +109,9 @@ def named_trainable_parameters(genome: CircuitGenome) -> list[tuple[str, Tensor]
     return list(genome.hybrid_model.named_parameters())
 
 
-def compatibility_key(genome: CircuitGenome, hp: SimpleNamespace | None = None) -> dict[str, Any]:
+def compatibility_key(
+    genome: CircuitGenome, hp: SimpleNamespace | None = None
+) -> dict[str, Any]:
     """Builds the versioned key that decides whether Adam state may transfer.
 
     Args:
@@ -86,8 +120,10 @@ def compatibility_key(genome: CircuitGenome, hp: SimpleNamespace | None = None) 
             type are recorded when present.
 
     Returns:
-        A JSON-friendly dict describing backend, gates, classical stages, and
-        optimizer settings.
+        A JSON-friendly schema fingerprint: backend, wires, gate identity,
+        enabled flags, parameter names and periods, classical stages, and
+        optimizer settings. Angle values are omitted so a weight-only edit
+        does not change the key.
     """
 
     gates = []
@@ -98,9 +134,7 @@ def compatibility_key(genome: CircuitGenome, hp: SimpleNamespace | None = None) 
                 "method_name": gate.method_name,
                 "qubits": [list(qubit) for qubit in gate.qubits],
                 "enabled": bool(gate.enabled),
-                "parameters": {
-                    name: float(value) for name, value in gate.parameters.items()
-                },
+                "parameter_names": list(gate.parameters),
                 "periods": {
                     name: gate.specs.get_parameter_period(name)
                     for name in gate.parameters
@@ -192,7 +226,8 @@ def serialize_optimizer_checkpoint(
 
     Returns:
         A JSON-friendly checkpoint with named tensors, moments, and the
-        compatibility key.
+        compatibility key. Tensors Adam never updated are omitted rather than
+        written as zeros.
     """
 
     named = named_trainable_parameters(genome)
@@ -200,11 +235,15 @@ def serialize_optimizer_checkpoint(
     raw_state = optimizer_state.get("state", {})
     for index, (name, parameter) in enumerate(named):
         entry = raw_state.get(index, raw_state.get(str(index), {}))
+        # A tensor Adam never updated has no moments. Writing zeros would
+        # manufacture history the parent never had.
+        if not _entry_has_moments(entry):
+            continue
         tensors[name] = {
             "shape": list(parameter.shape),
             "step": _step_value(entry.get("step")),
-            "exp_avg": _tensor_payload(entry.get("exp_avg"), parameter),
-            "exp_avg_sq": _tensor_payload(entry.get("exp_avg_sq"), parameter),
+            "exp_avg": _tensor_payload(entry["exp_avg"]),
+            "exp_avg_sq": _tensor_payload(entry["exp_avg_sq"]),
         }
     return {
         "compatibility_key": compatibility_key(genome, hp),
@@ -213,6 +252,23 @@ def serialize_optimizer_checkpoint(
         "tensors": tensors,
         "param_groups": copy.deepcopy(optimizer_state.get("param_groups", [])),
     }
+
+
+def _entry_has_moments(entry: Any) -> bool:
+    """Returns whether an Adam state entry holds both moment tensors.
+
+    Args:
+        entry: One optimizer-state mapping, or a missing value.
+
+    Returns:
+        True when ``exp_avg`` and ``exp_avg_sq`` are both present.
+    """
+
+    return (
+        isinstance(entry, dict)
+        and entry.get("exp_avg") is not None
+        and entry.get("exp_avg_sq") is not None
+    )
 
 
 def _step_value(step: Any) -> int:
@@ -232,19 +288,17 @@ def _step_value(step: Any) -> int:
     return int(step)
 
 
-def _tensor_payload(value: Any, like: Tensor) -> dict[str, Any]:
-    """Serializes a moment tensor, or zeros of ``like`` when the moment is missing.
+def _tensor_payload(value: Tensor) -> dict[str, Any]:
+    """Serializes a stored moment tensor.
 
     Args:
-        value: The stored moment, or ``None``.
-        like: The parameter the moment belongs to.
+        value: The stored moment.
 
     Returns:
         ``shape`` and ``values``.
     """
 
-    tensor = like.detach().new_zeros(like.shape) if value is None else value
-    return {"shape": list(tensor.shape), "values": tensor_to_list(tensor)}
+    return {"shape": list(value.shape), "values": tensor_to_list(value)}
 
 
 def validate_tensor_state(payload: dict[str, Any], shape: list[int]) -> str | None:
@@ -258,12 +312,16 @@ def validate_tensor_state(payload: dict[str, Any], shape: list[int]) -> str | No
         ``None`` when the state is eligible, otherwise a short reason.
     """
 
+    if payload.get("missing"):
+        return "missing_state"
     if list(payload.get("shape") or []) != list(shape):
         return "shape_mismatch"
+    if payload.get("step") is None:
+        return "missing_step"
     for key in ("exp_avg", "exp_avg_sq"):
         moment = payload.get(key) or {}
         values = moment.get("values")
-        if not isinstance(values, list):
+        if not isinstance(values, list) or not values:
             return "missing_moment"
         tensor = torch.tensor(values, dtype=torch.float32)
         if not bool(torch.isfinite(tensor).all()):
@@ -313,7 +371,14 @@ def transfer_optimizer_state(
 
     if getattr(child, "hybrid_model", None) is None:
         child.initialize_model()
-    parent_angles = [tuple(item) for item in parent_checkpoint.get("active_angles") or []]
+    parent_key = parent_checkpoint.get("compatibility_key")
+    child_key = compatibility_key(child)
+    if parent_key != child_key:
+        report["reset"]["*"] = "schema_mismatch"
+        return None, report
+    parent_angles = [
+        tuple(item) for item in parent_checkpoint.get("active_angles") or []
+    ]
     child_angles = active_angle_signature(child)
     quantum_changed = parent_angles != child_angles
     parent_classical = parent_checkpoint.get("classical_tensors") or {}
@@ -322,7 +387,7 @@ def transfer_optimizer_state(
     clone_only = operators == ["clone"] or operators == []
 
     child_checkpoint = {
-        "compatibility_key": compatibility_key(child),
+        "compatibility_key": child_key,
         "active_angles": [list(item) for item in child_angles],
         "classical_tensors": child_classical,
         "tensors": {},
@@ -369,9 +434,7 @@ def transfer_optimizer_state(
     return child_checkpoint, report
 
 
-def apply_state_variant(
-    checkpoint: dict[str, Any], variant: str
-) -> dict[str, Any]:
+def apply_state_variant(checkpoint: dict[str, Any], variant: str) -> dict[str, Any]:
     """Returns a copy of ``checkpoint`` with the requested state variant.
 
     Args:

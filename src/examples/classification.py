@@ -17,6 +17,7 @@ from src.circuits.gate_specifications import GateSpecifications
 from src.datasets.classification_loaders import CLASSIFICATION_DATASETS
 from src.evolution.exaqc import EXAQC
 from src.evolution.master_worker import abort_job_on_uncaught_exception, run_evolution
+from src.evolution.optimizer_inheritance import require_rl_optimizer_inheritance
 from src.evolution.population_strategy import PopulationStrategy
 from src.objectives.classification_objective import (
     ClassificationObjective,
@@ -235,6 +236,10 @@ def main() -> None:
 
     parser = build_parser()
     args = parser.parse_args()
+    try:
+        require_rl_optimizer_inheritance(args.optimizer_inheritance, "classification")
+    except ValueError as error:
+        parser.error(str(error))
 
     # Decided before anything is built, and on every rank: a restarted run takes
     # its configuration from the run it continues, so the objective a worker

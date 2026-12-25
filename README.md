@@ -59,6 +59,9 @@ classical layers train together with ordinary backpropagation and the standard P
   - [refine_genome](#refine_genome)
   - [evaluate](#evaluate)
   - [visualize_rl](#visualize_rl)
+  - [rescore_rl](#rescore_rl)
+  - [replay_inheritance](#replay_inheritance)
+  - [analyze_inheritance](#analyze_inheritance)
   - [exaqc_dashboard](#exaqc_dashboard)
   - [exaqc_mcp](#exaqc_mcp)
   - [backfill_archive](#backfill_archive)
@@ -264,6 +267,8 @@ and [`reinforcement_learning`](#reinforcement_learning), because all three call
 | `--number_genomes` | `1000` | Total genomes to evaluate before stopping |
 | `--timing_report_every` | `1000` | Insertions between the MPI master's timing reports; `0` keeps only the final report |
 | `--inheritance_mode` | `lamarckian` | `lamarckian` keeps trained weights for reproduction; `baldwinian` keeps birth weights and stores the trained copy separately; `darwinian` does not train |
+| `--optimizer_inheritance` | `fresh` | `fresh` starts every child with a new Adam optimizer; `adam` lets a Lamarckian RL child inherit eligible parent moments and step counts. Classification and teacher reject `adam` |
+| `--optimizer_state_variant` | `full` | Which inherited Adam state a child receives when `--optimizer_inheritance adam` is set: `full`, `reset_step` or `second_moment` |
 
 The three crossover rates must sum to at most `1.0`; the remainder is the
 mutation rate. With the defaults, 70% of children come from mutation.
@@ -284,6 +289,18 @@ existed continues as `lamarckian`. `evaluate`, `visualize_rl` and
 and `darwinian`, birth weights under `baldwinian`) unless `--learned_checkpoint`
 is set, which reads the trained copy. Lamarckian and Darwinian genomes have no
 separate checkpoint.
+
+**Adam-state inheritance.** `--optimizer_inheritance fresh` (the default) is
+the historical behavior: every child starts local training with a new Adam
+optimizer. `--optimizer_inheritance adam` is valid only with
+`--inheritance_mode lamarckian` and only on
+[`reinforcement_learning`](#reinforcement_learning). Eligible parent moments
+and step counts are copied onto the child after variation; missing state,
+crossover, and schema changes reset the affected tensors. The RL archive
+stores the synchronized optimizer checkpoint as `optimizer/genome_<n>.json`,
+beside `birth/genome_<n>.json` and `last/genome_<n>.json`. Classification and
+teacher share the flag and reject `adam`. A restart of an archive written
+before the flag existed continues as `fresh`.
 
 **Checking that the master keeps up.** Under MPI, one master process generates
 and inserts every genome, so with many workers or fast evaluations (e.g.
@@ -516,7 +533,12 @@ discards `log_std`, but training still samples with that noise — see
 
 Shared arguments: `--episodes`, `--eval_episodes`, `--eval_policy`,
 `--max_steps`, `--gamma`, `--learning_rate`, `--entropy_coef`, `--log_every`,
-`--improvement_cutoff`, `--ema_alpha`, `--training_seed`, `--eval_seed`.
+`--improvement_cutoff`, `--ema_alpha`, `--training_seed`, `--eval_seed`,
+`--lr_warmup_updates`.
+
+| Argument | Default | Description |
+|---|---|---|
+| `--lr_warmup_updates` | `0` | Linearly warm Adam from 0 to `--learning_rate` over this many updates; `0` starts at the full rate |
 
 ##### Training and evaluation seeds (`--training_seed` and `--eval_seed`)
 
@@ -770,7 +792,11 @@ sqlite3 ./artifacts/iris/genomes.sqlar "select genome_number, target_metric from
 `genomes.sqlar` uses the standard
 [SQLite Archive](https://sqlite.org/sqlar.html) format, so the stock `sqlite3`
 shell can list it and extract the genomes as files. The extracted
-`all_genomes/genome_<n>.json` files are the same files older runs wrote:
+`all_genomes/genome_<n>.json` files are the same files older runs wrote.
+Reinforcement-learning runs also store `birth/genome_<n>.json`,
+`last/genome_<n>.json`, and, when the trainer recorded Adam state,
+`optimizer/genome_<n>.json`. Baldwinian runs store the trained copy as
+`learned/genome_<n>.json`.
 
 ```
 sqlite3 ./artifacts/iris/genomes.sqlar -Atv
@@ -1114,6 +1140,9 @@ same fixed trainer settings: `--algo ppo --learning_rate 0.0005
 | `IMPROVEMENT_CUTOFF` | `5` | `--improvement_cutoff`; 0 disables early stopping |
 | `LOG_EVERY` | `1` | `--log_every` |
 | `EVAL_SEED` | `50` | `--eval_seed`; set empty (`EVAL_SEED=`) to draw one per genome |
+| `OPTIMIZER_INHERITANCE` | `fresh` | `--optimizer_inheritance`: `fresh` or `adam` |
+| `OPTIMIZER_STATE_VARIANT` | `full` | `--optimizer_state_variant`: `full`, `reset_step` or `second_moment` |
+| `LR_WARMUP_UPDATES` | `0` | `--lr_warmup_updates` |
 
 ### [`refine_genome`](./src/examples/refine_genome.py)
 
@@ -1197,6 +1226,58 @@ python3 -m src.examples.visualize_rl --archive ./artifacts/cartpole --genome_num
 | `--output_file` | — | Save the rollout as a GIF instead of rendering to screen |
 | `--fps` | `30` | GIF frame rate |
 | `--map_name` / `--is_slippery` | `4x4` / off | FrozenLake only |
+
+### [`rescore_rl`](./src/examples/rescore_rl.py)
+
+Re-scores one archived RL genome's birth, last, and selected checkpoints on a
+fresh evaluation-seed panel, so a local gain can be negative.
+
+```
+python3 -m src.examples.rescore_rl --archive ./artifacts/cartpole --genome_number 3 --eval_seed 1000
+```
+
+| Argument | Default | Description |
+|---|---|---|
+| `--genome_json` | *one of `--genome_json` / `--archive` is required* | Genome JSON; archive sidecars need `--archive` |
+| `--archive` | *one of `--genome_json` / `--archive` is required* | A run's `genomes.sqlar`, or the run directory holding it |
+| `--genome_number` | — | Genome to load from `--archive` (required with it) |
+| `--learned_checkpoint` | off | Load the Baldwinian trained copy from `--archive` |
+| `--eval_seed` | *required* | Base seed of the fresh evaluation panel |
+| `--eval_episodes` | `100` | Number of fresh episodes in the panel |
+| `--output_json` | — | Optional path to write the re-score report |
+
+### [`replay_inheritance`](./src/examples/replay_inheritance.py)
+
+Retrains one archived RL child under a weight-inheritance arm and an Adam-state
+arm. The default starts from the child's own birth policy.
+
+```
+python3 -m src.examples.replay_inheritance --archive ./artifacts/cartpole --parent 2 --child 3
+```
+
+| Argument | Default | Description |
+|---|---|---|
+| `--archive` | *required* | Run directory or `genomes.sqlar` |
+| `--parent` | *required* | Parent genome number |
+| `--child` | *required* | Child genome number |
+| `--weight_arm` | `child_birth` | `child_birth` keeps the archived child's birth policy; `parent_birth`, `learned_angles`, `learned_classical` and `learned_both` overwrite it with a parent snapshot |
+| `--state_arm` | `fresh` | `fresh`, `full`, `reset_step`, `second_moment` or `warmup` |
+| `--match_first_step` | off | Scale a fresh-Adam control so its first-step norm matches the inherited-state arm |
+| `--output_json` | — | Optional path to write the replay report |
+
+### [`analyze_inheritance`](./src/analysis/analyze_inheritance.py)
+
+Summarizes P/B/T/K scores, diversity, and Adam-state transfer from one or more
+inheritance-study archives.
+
+```
+python3 -m src.analysis.analyze_inheritance --archives ./artifacts/cartpole
+```
+
+| Argument | Default | Description |
+|---|---|---|
+| `--archives` | *required* | Run directories or `genomes.sqlar` archives to summarize |
+| `--output_json` | — | Optional path to write the summary |
 
 ### [`exaqc_dashboard`](./src/examples/exaqc_dashboard.py)
 

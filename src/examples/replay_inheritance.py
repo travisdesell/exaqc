@@ -1,8 +1,9 @@
 """Replay one RL child under the inheritance study's local training arms.
 
-The search comparison is not reproduced here. This tool trains the same child
-from fixed weight starts, and from fresh or inherited Adam state, so the local
-effect of each carrier can be measured.
+The search comparison is not reproduced here. By default this tool trains the
+archived child's birth policy. The parent-weight arms overwrite that policy
+for the carrier comparison, and the state arms start from fresh or inherited
+Adam state.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from src.objectives.reinforcement_learning_objective import (
 from src.utils.genome_archive import GenomeArchive, resolve_archive_path
 
 WEIGHT_ARMS: tuple[str, ...] = (
+    "child_birth",
     "parent_birth",
     "learned_angles",
     "learned_classical",
@@ -57,14 +59,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Replay one RL child under weight-inheritance and Adam-state arms."
     )
-    parser.add_argument("--archive", required=True, help="Run directory or genomes.sqlar.")
-    parser.add_argument("--parent", type=int, required=True, help="Parent genome number.")
+    parser.add_argument(
+        "--archive", required=True, help="Run directory or genomes.sqlar."
+    )
+    parser.add_argument(
+        "--parent", type=int, required=True, help="Parent genome number."
+    )
     parser.add_argument("--child", type=int, required=True, help="Child genome number.")
     parser.add_argument(
         "--weight_arm",
         choices=WEIGHT_ARMS,
-        default="learned_both",
-        help="Which learned weights the child starts from.",
+        default="child_birth",
+        help=(
+            "Which weights the child starts from. 'child_birth' keeps the "
+            "archived child's birth policy. The other arms overwrite that "
+            "policy with a parent snapshot for the carrier comparison."
+        ),
     )
     parser.add_argument(
         "--state_arm",
@@ -116,9 +126,13 @@ def _apply_weight_arm(
         arm: One of :data:`WEIGHT_ARMS`.
 
     Returns:
-        None. Mutates ``child``'s classical stages and gate angles.
+        None. Mutates ``child``'s classical stages and gate angles, unless
+        ``arm`` is ``child_birth``, which leaves the archived birth policy
+        unchanged.
     """
 
+    if arm == "child_birth":
+        return
     if arm == "parent_birth":
         source_classical = parent_birth
         source_angles = parent_birth
@@ -208,13 +222,13 @@ def replay_child(
 
     resolved = resolve_archive_path(archive_path)
     with GenomeArchive.open_readonly(resolved) as reader:
-        parent_birth_dict = reader.get_birth_checkpoint(parent_number) or reader.get_genome_dict(
+        parent_birth_dict = reader.get_birth_checkpoint(
             parent_number
-        )
+        ) or reader.get_genome_dict(parent_number)
         parent_learned_dict = _selected_dict(reader, parent_number)
-        child_birth_dict = reader.get_birth_checkpoint(child_number) or reader.get_genome_dict(
+        child_birth_dict = reader.get_birth_checkpoint(
             child_number
-        )
+        ) or reader.get_genome_dict(child_number)
         parent_state = reader.get_optimizer_state(parent_number)
         run_info = reader.run_info()
 
@@ -279,7 +293,10 @@ def replay_child(
     matched_lr = None
     if match_first_step and inherited is not None:
         inherited_step = _first_step_norm(
-            child, objective, inherited, float(hyperparameters.get("learning_rate", 1e-2))
+            child,
+            objective,
+            inherited,
+            float(hyperparameters.get("learning_rate", 1e-2)),
         )
         fresh_step = _first_step_norm(
             child,
@@ -316,9 +333,9 @@ def replay_child(
     report["birth_score"] = (
         trained.metadata.get("initial_validation_metrics") or {}
     ).get("return_mean")
-    report["selected_score"] = (trained.metadata.get("best_validation_metrics") or {}).get(
-        "return_mean"
-    )
+    report["selected_score"] = (
+        trained.metadata.get("best_validation_metrics") or {}
+    ).get("return_mean")
     report["local_gain"] = (
         None
         if report["birth_score"] is None or report["selected_score"] is None

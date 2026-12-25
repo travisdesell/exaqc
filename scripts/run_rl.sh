@@ -75,6 +75,16 @@ NUMBER_GENOMES=${NUMBER_GENOMES:-2000}
 #: training; fitness is the birth-weight evaluation).
 INHERITANCE_MODE=${INHERITANCE_MODE:-lamarckian}
 
+#: Whether a Lamarckian child starts with fresh Adam state or eligible parent
+#: state (--optimizer_inheritance). adam is valid only with lamarckian.
+OPTIMIZER_INHERITANCE=${OPTIMIZER_INHERITANCE:-fresh}
+
+#: Which inherited Adam tensors a child receives when OPTIMIZER_INHERITANCE=adam.
+OPTIMIZER_STATE_VARIANT=${OPTIMIZER_STATE_VARIANT:-full}
+
+#: Linear Adam warmup updates; 0 starts at the full learning rate.
+LR_WARMUP_UPDATES=${LR_WARMUP_UPDATES:-0}
+
 #: Base seed for every genome's evaluation episodes; set it empty (EVAL_SEED=)
 #: to draw one per genome instead.
 EVAL_SEED=${EVAL_SEED-50}
@@ -139,6 +149,9 @@ require_whole_number IMPROVEMENT_CUTOFF "$IMPROVEMENT_CUTOFF"
 require_positive LOG_EVERY "$LOG_EVERY"
 require_positive NUMBER_GENOMES "$NUMBER_GENOMES"
 require_choice INHERITANCE_MODE "$INHERITANCE_MODE" "lamarckian baldwinian darwinian"
+require_choice OPTIMIZER_INHERITANCE "$OPTIMIZER_INHERITANCE" "fresh adam"
+require_choice OPTIMIZER_STATE_VARIANT "$OPTIMIZER_STATE_VARIANT" "full reset_step second_moment"
+require_whole_number LR_WARMUP_UPDATES "$LR_WARMUP_UPDATES"
 
 EVAL_SEED_ARGUMENTS=()
 if [ -n "$EVAL_SEED" ]; then
@@ -215,6 +228,9 @@ COMMAND=(
     --output_qubits "$OUTPUT_QUBITS"
     --number_genomes "$NUMBER_GENOMES"
     --inheritance_mode "$INHERITANCE_MODE"
+    --optimizer_inheritance "$OPTIMIZER_INHERITANCE"
+    --optimizer_state_variant "$OPTIMIZER_STATE_VARIANT"
+    --lr_warmup_updates "$LR_WARMUP_UPDATES"
     --entropy_coef 0.015
     --episodes "$EPISODES"
     --eval_episodes 20

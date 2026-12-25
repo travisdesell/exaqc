@@ -745,7 +745,9 @@ class EXAQC:
                 when ``None``.
             n_ary_parents: how many parents to use for n-ary crossover
         Returns:
-            A new child to evaluate for EXAQC.
+            A new child to evaluate for EXAQC. Initialization children record
+            the unevaluated seed as their parent, so ``P`` stays ``None``, and
+            they receive an optimizer-transfer report when that arm is on.
         """
 
         if binary_crossover_rate is None:
@@ -793,7 +795,13 @@ class EXAQC:
             logger.info(
                 f"set child encoder and decoder: {type(child.encoder)}, {type(child.decoder)}"
             )
-            stamp_parent_scores(child, [])
+            # The seed is never evaluated, so P stays None, but the child still
+            # records that seed as its parent and, in the Adam arm, a transfer
+            # report. The seed has no optimizer state, so that report is a reset.
+            stamp_parent_scores(child, [self.initial_genome])
+            self._attach_inherited_optimizer_state(
+                child, [self.initial_genome], crossover=False
+            )
 
             return self.record_generation(child)
 

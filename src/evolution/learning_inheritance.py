@@ -53,6 +53,9 @@ EVALUATION_METADATA_KEYS: tuple[str, ...] = (
     "eval_policy",
     "testing_metrics",
     "timing",
+    "environment_steps",
+    "parameter_change",
+    "gradient_norms",
 )
 
 #: Metadata key marking a serialized genome as the trained phenotype.
@@ -219,7 +222,11 @@ def unpack_worker_response(
         ValueError: If a Baldwinian response is missing either payload.
     """
 
-    if "genome" in data and isinstance(data.get("genome"), dict) and "gates" in data["genome"]:
+    if (
+        "genome" in data
+        and isinstance(data.get("genome"), dict)
+        and "gates" in data["genome"]
+    ):
         genome_payload = data["genome"]
         genome = CircuitGenome.from_dict(genome_payload)
         sidecars = data.get("sidecars") or {}
